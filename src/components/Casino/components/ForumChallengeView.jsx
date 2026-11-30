@@ -82,6 +82,18 @@ const STYLES = {
   rankBadge: { minWidth: 24, height: 24, borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 },
 }
 
+function UserName({ bet }) {
+  if (!bet.anonymous) return <>{bet.userName}</>
+  return (
+    <span
+      title="Versteckte Wette – Besitzer nicht prüfbar"
+      style={{ padding: '0 0.4rem', borderRadius: 4, border: '1px solid var(--accent)', color: 'var(--accent)', fontWeight: 600 }}
+    >
+      Anonym
+    </span>
+  )
+}
+
 /**
  * @param {{ accessToken?: string, webSlots?: any[], onSelectChallenge?: (challenge: any) => void }} props
  */
@@ -97,6 +109,7 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
   const [progress, setProgress] = useState({ done: 0, total: 0, label: '' })
   const [error, setError] = useState('')
   const [bets, setBets] = useState([])
+  const [failedBets, setFailedBets] = useState([])
   const [totalScraped, setTotalScraped] = useState(0)
   const [totalPages, setTotalPages] = useState(0)
   const [manualOpen, setManualOpen] = useState(false)
@@ -186,11 +199,13 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
         onProgress: (done, total, label) => setProgress({ done, total, label: label || '' }),
       })
       setBets(result.bets)
+      setFailedBets(result.failed || [])
       setTotalScraped(result.totalScraped)
       setTotalPages(result.totalPages || 0)
     } catch (e) {
       setError(e?.message || 'Failed to load')
       setBets([])
+      setFailedBets([])
     } finally {
       setLoading(false)
       setProgress({ done: 0, total: 0, label: '' })
@@ -226,6 +241,7 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
     const best = sortedBets[0]
     return {
       userName: best.userName,
+      anonymous: best.anonymous,
       payoutMultiplier: Number(best.payoutMultiplier) || 0,
       gameName: best.gameName,
       currency: best.currency,
@@ -335,7 +351,7 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
               <div style={STYLES.leaderboardTitle}>🏆 Highest multiplier in thread</div>
               <div style={{ ...STYLES.leaderboardRow, fontSize: '1.1rem', marginBottom: 0 }}>
                 <span style={{ ...STYLES.rankBadge, background: 'var(--accent)', color: 'var(--bg-deep)' }}>1</span>
-                <span style={{ fontWeight: 700, color: 'var(--text)' }}>{topMulti.userName}</span>
+                <span style={{ fontWeight: 700, color: 'var(--text)' }}><UserName bet={topMulti} /></span>
                 <span style={{ color: 'var(--accent)', fontWeight: 700 }}>{topMulti.payoutMultiplier.toFixed(2)}x</span>
                 <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>
                   {topMulti.gameName} · {topMulti.currency?.toUpperCase()} {Number(topMulti.amount).toFixed(2)} → {Number(topMulti.payout).toFixed(2)}
@@ -346,7 +362,7 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
                   {sortedBets.slice(1, 31).map((bet, i) => (
                     <div key={`rank-${bet.iid}-${i}`} style={{ ...STYLES.leaderboardRow, marginBottom: 0, fontSize: 'var(--text-sm)' }}>
                       <span style={{ ...STYLES.rankBadge, background: 'var(--bg-deep)', color: 'var(--text-muted)' }}>{i + 2}</span>
-                      <span style={{ color: 'var(--text)' }}>{bet.userName}</span>
+                      <span style={{ color: 'var(--text)' }}><UserName bet={bet} /></span>
                       <span style={{ color: 'var(--accent)', fontWeight: 600 }}>{Number(bet.payoutMultiplier).toFixed(2)}x</span>
                     </div>
                   ))}
@@ -379,7 +395,7 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
                   {!challengeGame && <span style={{ fontWeight: 600, marginRight: 'var(--space-2)' }}>{bet.gameName}</span>}
                   <span style={{ color: 'var(--accent)', fontWeight: 600 }}>{Number(bet.payoutMultiplier).toFixed(2)}x</span>
                   <span style={{ marginLeft: 'var(--space-2)', fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>
-                    {bet.userName} · {bet.currency?.toUpperCase()} {Number(bet.amount).toFixed(2)} → {Number(bet.payout).toFixed(2)}
+                    <UserName bet={bet} /> · {bet.currency?.toUpperCase()} {Number(bet.amount).toFixed(2)} → {Number(bet.payout).toFixed(2)}
                   </span>
                 </div>
                 <button
@@ -393,6 +409,24 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {failedBets.length > 0 && (
+        <div style={{ ...STYLES.betList, flexShrink: 0 }}>
+          <span style={{ fontSize: 'var(--text-sm)', color: 'var(--error)' }}>
+            ⚠ {failedBets.length} Wette(n) konnten nicht geladen werden
+          </span>
+          {failedBets.map((bet) => (
+            <div key={`failed-${bet.iid}`} style={{ ...STYLES.betCard, borderColor: 'var(--error)' }}>
+              <span style={{ fontSize: 'var(--text-sm)' }}>
+                ⚠ {bet.iid} <span style={{ color: 'var(--text-muted)' }}>· {bet.error}</span>
+              </span>
+              <button type="button" onClick={() => handleCopyIid(bet.iid)} title="Copy bet IID" style={STYLES.btnSecondary}>
+                Copy IID
+              </button>
+            </div>
+          ))}
         </div>
       )}
 

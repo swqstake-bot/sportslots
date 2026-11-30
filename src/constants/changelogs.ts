@@ -1,4 +1,8 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.333': [
+    '✨ Forum-Challenge: versteckte Wetten sind klar als „Anonym“ markiert; nicht ladbare Wetten stehen mit Grund in einer eigenen Liste',
+    '🐛 Forum-Challenge: Bet-IDs mit Kommas, Leerzeichen oder als kodierter Link werden erkannt; Crash, Slide, Softswiss und Evolution werden mit abgefragt',
+  ],
   '1.0.332': [
     '✨ Stop on Bonus: Button „Bonus öffnen“ direkt im roten Stopp-Hinweis — öffnet den Slot im Popup zum Ausspielen, unabhängig von der Spin-Liste',
   ],

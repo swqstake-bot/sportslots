@@ -5,34 +5,16 @@
 
 import { StakeApi } from '../../../api/client'
 import { logApiCall } from '../utils/apiLogger'
+import { extractBetIds } from '../utils/forumBetIds'
 
-// Stake Bet-IDs: casino:uuid (hex+hyphen) oder house:numeric
-const BET_ID_REGEX = /(casino|house):([a-f0-9-]+)/gi
-
-function normalizeBetId(prefix, rawId) {
-  const p = String(prefix || '').toLowerCase()
-  const r = String(rawId || '').trim()
-  if (!r || r.length < 6) return null
-  // Offensichtlich ungültig: nur Bindestriche oder zu kurz
-  if (/^-+$/.test(r) || r.length > 100) return null
-  return `${p}:${r}`
-}
-
-function extractBetIds(html) {
-  const seen = new Set()
-  const ids = []
-  const decoded = html.replace(/&amp;/g, '&').replace(/&#x3A;/g, ':')
-  let m
-  const re = new RegExp(BET_ID_REGEX.source, 'gi')
-  while ((m = re.exec(decoded)) !== null) {
-    const id = normalizeBetId(m[1], m[2])
-    if (id && !seen.has(id)) {
-      seen.add(id)
-      ids.push(id)
-    }
-  }
-  return ids
-}
+/** Alle Wett-Typen — fehlende Fragmente ergaben „Unknown“ mit 0.00x. EvolutionBet kennt kein updatedAt. */
+const BET_FIELDS = 'payoutMultiplier amount payout currency user { name __typename } __typename'
+const BET_FRAGMENTS = [
+  ...['CasinoBet', 'ThirdPartyBet', 'SoftswissBet', 'MultiplayerCrashBet', 'MultiplayerSlideBet'].map(
+    (t) => `... on ${t} { ${BET_FIELDS} updatedAt }`
+  ),
+  `... on EvolutionBet { ${BET_FIELDS} createdAt }`,
+].join('\n            ')
 
 /** REST Bet-Preview (docs.stake.com) – Fallback wenn GraphQL scheitert */
 async function fetchBetPreviewRest(iid, sessionToken) {
@@ -88,30 +70,7 @@ async function fetchBetDetails(accessToken, betIdentifier) {
             __typename
           }
           bet {
-            ... on CasinoBet {
-              payoutMultiplier
-              amount
-              payout
-              updatedAt
-              currency
-              user {
-                name
-                __typename
-              }
-              __typename
-            }
-            ... on ThirdPartyBet {
-              payoutMultiplier
-              amount
-              payout
-              updatedAt
-              currency
-              user {
-                name
-                __typename
-              }
-              __typename
-            }
+            ${BET_FRAGMENTS}
             __typename
           }
           __typename
@@ -134,6 +93,9 @@ async function fetchBetDetails(accessToken, betIdentifier) {
       const bet = res.data?.bet
       if (!bet?.bet) continue
       const b = bet.bet
+      if (b.amount == null) {
+        return { failed: true, iid: betIdentifier, error: `Wett-Typ ${b.__typename || '?'} nicht unterstützt` }
+      }
       const game = bet.game
       return {
         id: bet.id,
@@ -144,8 +106,10 @@ async function fetchBetDetails(accessToken, betIdentifier) {
         amount: b.amount ?? 0,
         payout: b.payout ?? 0,
         currency: (b.currency || 'usd').toLowerCase(),
-        updatedAt: b.updatedAt || '',
-        userName: b.user?.name || 'Unknown',
+        updatedAt: b.updatedAt || b.createdAt || '',
+        // Stake liefert bei versteckten Wetten user: null
+        userName: b.user?.name || (b.user === null ? 'Anonym' : 'Unknown'),
+        anonymous: b.user === null,
         url: '',
       }
     } catch (e) {
@@ -153,7 +117,7 @@ async function fetchBetDetails(accessToken, betIdentifier) {
       const skip = msg.includes('incorrect input') || msg.includes('not found') || msg.includes('valid unique id') || msg.includes('stringpattern')
       if (skip) continue
       console.warn('BetLookup', betIdentifier, e?.message || e)
-      return null
+      return { failed: true, iid: betIdentifier, error: e?.message || String(e) }
     }
   }
 
@@ -162,7 +126,8 @@ async function fetchBetDetails(accessToken, betIdentifier) {
   try {
     if (window.electronAPI?.getSessionToken) sessionToken = sessionToken || (await window.electronAPI.getSessionToken())
   } catch (_) {}
-  return fetchBetPreviewRest(variants[0] || betIdentifier, sessionToken)
+  const preview = await fetchBetPreviewRest(variants[0] || betIdentifier, sessionToken)
+  return preview || { failed: true, iid: betIdentifier, error: 'Wette bei Stake nicht gefunden' }
 }
 
 /** Basis-URL ohne /page/N/ und ohne ?page= – für Paginierung */
@@ -446,22 +411,27 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
       error: null,
       durationMs: Date.now() - startedAt,
     })
-    return { bets: [], totalScraped: 0, totalWithDetails: 0, totalPages: page }
+    return { bets: [], failed: [], totalScraped: 0, totalWithDetails: 0, totalPages: page }
   }
 
   const toFetch = ids.slice(0, maxBets)
   const CONCURRENCY = 3
   const bets = []
+  const failed = []
   for (let i = 0; i < toFetch.length; i += CONCURRENCY) {
     const batch = toFetch.slice(i, i + CONCURRENCY)
     const batchResults = await Promise.all(batch.map((id) => fetchBetDetails(accessToken, id)))
-    for (const b of batchResults) if (b) bets.push(b)
+    for (const b of batchResults) {
+      if (b?.failed) failed.push({ iid: b.iid, error: b.error })
+      else if (b) bets.push(b)
+    }
     if (onProgress) onProgress(Math.min(i + CONCURRENCY, toFetch.length), toFetch.length, `Bet ${Math.min(i + CONCURRENCY, toFetch.length)}/${toFetch.length}`)
     if (i + CONCURRENCY < toFetch.length) await new Promise((r) => setTimeout(r, 80))
   }
 
   const out = {
     bets,
+    failed,
     totalScraped: ids.length,
     totalWithDetails: bets.length,
     totalPages: page,
@@ -474,6 +444,7 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
       totalScraped: out.totalScraped,
       totalWithDetails: out.totalWithDetails,
       totalPages: out.totalPages,
+      failed,
     },
     error: null,
     durationMs: Date.now() - startedAt,
