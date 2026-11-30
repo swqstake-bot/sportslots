@@ -1,4 +1,7 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.334': [
+    '✨ Forum-Challenge: kleine Fehler-Box unten — zeigt nicht geladene Seiten (z. B. Cloudflare), nicht erkannte Bet-IDs und fehlgeschlagene Wett-Abfragen, mit Kopieren-Button',
+  ],
   '1.0.333': [
     '✨ Forum-Challenge: versteckte Wetten sind klar als „Anonym“ markiert; nicht ladbare Wetten stehen mit Grund in einer eigenen Liste',
     '🐛 Forum-Challenge: Bet-IDs mit Kommas, Leerzeichen oder als kodierter Link werden erkannt; Crash, Slide, Softswiss und Evolution werden mit abgefragt',

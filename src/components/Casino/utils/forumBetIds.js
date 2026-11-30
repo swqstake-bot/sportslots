@@ -29,3 +29,17 @@ export function extractBetIds(html) {
   }
   return [...ids]
 }
+
+/** Text, der wie eine Bet-ID aussieht, aber nicht als ID erkannt wurde (für die Fehler-Box). */
+export function findUnrecognizedBetIds(html) {
+  const rest = decodeForumText(String(html || '').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')).replace(
+    BET_ID_REGEX,
+    (full, prefix, a, b, c) => (normalizeBetId(prefix, a || b || c) ? ' ' : full)
+  )
+  const out = new Set()
+  for (const m of rest.matchAll(/\b(?:casino|house)\s*[:#=]\s*[a-z0-9][a-z0-9.,-]{3,80}/gi)) {
+    // Erst ab 5 Ziffern — sonst träfe es normalen Text.
+    if ((m[0].match(/\d/g) || []).length >= 5) out.add(m[0].replace(/\s+/g, ' ').replace(/[.,-]+$/, ''))
+  }
+  return [...out]
+}

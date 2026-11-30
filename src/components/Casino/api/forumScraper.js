@@ -5,7 +5,7 @@
 
 import { StakeApi } from '../../../api/client'
 import { logApiCall } from '../utils/apiLogger'
-import { extractBetIds } from '../utils/forumBetIds'
+import { extractBetIds, findUnrecognizedBetIds } from '../utils/forumBetIds'
 
 /** Alle Wett-Typen — fehlende Fragmente ergaben „Unknown“ mit 0.00x. EvolutionBet kennt kein updatedAt. */
 const BET_FIELDS = 'payoutMultiplier amount payout currency user { name __typename } __typename'
@@ -283,6 +283,10 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
   let referer = 'https://stakecommunity.com/'
 
   const allIds = new Set()
+  /** Für die Fehler-Box: { type: 'page'|'id'|'bet', where, message } */
+  const problems = []
+  const unrecognized = new Set()
+  let pagesOk = 0
   let totalPagesHint = 1
   let page = 0
   let currentUrl = `${baseUrl.replace(/\/$/, '')}/`
@@ -311,6 +315,10 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
           error: `Forum page HTTP ${res.status} — pagination stopped`,
           durationMs: null,
         })
+        // 404 hinter der letzten Seite ist das normale Ende der Paginierung.
+        if (res.status !== 404 || page === 1 || page <= totalPagesHint) {
+          problems.push({ type: 'page', where: `Seite ${page}`, message: `HTTP ${res.status} — Scan hier abgebrochen` })
+        }
         break
       }
 
@@ -350,6 +358,12 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
 
       const pageIds = extractBetIds(html)
       for (const id of pageIds) allIds.add(id)
+      pagesOk += 1
+      for (const raw of findUnrecognizedBetIds(html)) {
+        if (unrecognized.has(raw)) continue
+        unrecognized.add(raw)
+        problems.push({ type: 'id', where: `Seite ${page}`, message: `Bet-ID nicht erkannt: ${raw}` })
+      }
 
       if (onProgress) {
         onProgress(0, 0, `Page ${page}${totalPagesHint > 1 ? `/${totalPagesHint}` : ''}`)
@@ -389,6 +403,7 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
       if (currentUrl) await new Promise((r) => setTimeout(r, 150))
     } catch (e) {
       console.error('Forum page fetch failed', page, currentUrl, e)
+      problems.push({ type: 'page', where: `Seite ${page}`, message: `${e?.message || String(e)} — Scan hier abgebrochen, weitere Seiten fehlen` })
       logApiCall({
         type: 'forum/scrape/page',
         endpoint: currentUrl,
@@ -401,6 +416,9 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
     }
   }
 
+  if (pagesOk < totalPagesHint) {
+    problems.push({ type: 'page', where: 'Thread', message: `Nur ${pagesOk} von ${totalPagesHint} Seiten geladen` })
+  }
   const ids = Array.from(allIds)
   if (ids.length === 0) {
     logApiCall({
@@ -411,18 +429,17 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
       error: null,
       durationMs: Date.now() - startedAt,
     })
-    return { bets: [], failed: [], totalScraped: 0, totalWithDetails: 0, totalPages: page }
+    return { bets: [], problems, totalScraped: 0, totalWithDetails: 0, totalPages: page }
   }
 
   const toFetch = ids.slice(0, maxBets)
   const CONCURRENCY = 3
   const bets = []
-  const failed = []
   for (let i = 0; i < toFetch.length; i += CONCURRENCY) {
     const batch = toFetch.slice(i, i + CONCURRENCY)
     const batchResults = await Promise.all(batch.map((id) => fetchBetDetails(accessToken, id)))
     for (const b of batchResults) {
-      if (b?.failed) failed.push({ iid: b.iid, error: b.error })
+      if (b?.failed) problems.push({ type: 'bet', where: b.iid, message: b.error })
       else if (b) bets.push(b)
     }
     if (onProgress) onProgress(Math.min(i + CONCURRENCY, toFetch.length), toFetch.length, `Bet ${Math.min(i + CONCURRENCY, toFetch.length)}/${toFetch.length}`)
@@ -431,7 +448,7 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
 
   const out = {
     bets,
-    failed,
+    problems,
     totalScraped: ids.length,
     totalWithDetails: bets.length,
     totalPages: page,
@@ -444,7 +461,7 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
       totalScraped: out.totalScraped,
       totalWithDetails: out.totalWithDetails,
       totalPages: out.totalPages,
-      failed,
+      problems,
     },
     error: null,
     durationMs: Date.now() - startedAt,

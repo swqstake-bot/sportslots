@@ -82,6 +82,38 @@ const STYLES = {
   rankBadge: { minWidth: 24, height: 24, borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 },
 }
 
+const PROBLEM_LABELS = { page: 'Seite', id: 'Bet-ID', bet: 'Wette' }
+
+/** Kleine Fehler-Box unten — nur sichtbar, wenn beim Scan etwas schiefging. */
+function ProblemBox({ problems }) {
+  const [copied, setCopied] = useState(false)
+  if (!problems.length) return null
+  const text = problems.map((p) => `[${PROBLEM_LABELS[p.type] || p.type}] ${p.where}: ${p.message}`).join('\n')
+  return (
+    <div
+      role="status"
+      style={{ padding: 'var(--space-2) var(--space-3)', background: 'var(--bg-deep)', border: '1px solid var(--error)', borderRadius: 'var(--radius-sm)', fontSize: '0.75rem', flexShrink: 0 }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-2)', marginBottom: 'var(--space-1)' }}>
+        <span style={{ color: 'var(--error)', fontWeight: 600 }}>⚠ {problems.length} Problem(e) beim Auswerten</span>
+        <button
+          type="button"
+          style={STYLES.toggle}
+          onClick={() => {
+            navigator.clipboard?.writeText(text).then(() => {
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1500)
+            }).catch(() => {})
+          }}
+        >
+          {copied ? '✓ Kopiert' : 'Kopieren'}
+        </button>
+      </div>
+      <pre style={{ margin: 0, maxHeight: 120, overflowY: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--text-muted)' }}>{text}</pre>
+    </div>
+  )
+}
+
 function UserName({ bet }) {
   if (!bet.anonymous) return <>{bet.userName}</>
   return (
@@ -109,7 +141,7 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
   const [progress, setProgress] = useState({ done: 0, total: 0, label: '' })
   const [error, setError] = useState('')
   const [bets, setBets] = useState([])
-  const [failedBets, setFailedBets] = useState([])
+  const [problems, setProblems] = useState([])
   const [totalScraped, setTotalScraped] = useState(0)
   const [totalPages, setTotalPages] = useState(0)
   const [manualOpen, setManualOpen] = useState(false)
@@ -199,13 +231,13 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
         onProgress: (done, total, label) => setProgress({ done, total, label: label || '' }),
       })
       setBets(result.bets)
-      setFailedBets(result.failed || [])
+      setProblems(result.problems || [])
       setTotalScraped(result.totalScraped)
       setTotalPages(result.totalPages || 0)
     } catch (e) {
       setError(e?.message || 'Failed to load')
       setBets([])
-      setFailedBets([])
+      setProblems([{ type: 'page', where: 'Scan', message: e?.message || String(e) }])
     } finally {
       setLoading(false)
       setProgress({ done: 0, total: 0, label: '' })
@@ -412,24 +444,6 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
         </div>
       )}
 
-      {failedBets.length > 0 && (
-        <div style={{ ...STYLES.betList, flexShrink: 0 }}>
-          <span style={{ fontSize: 'var(--text-sm)', color: 'var(--error)' }}>
-            ⚠ {failedBets.length} Wette(n) konnten nicht geladen werden
-          </span>
-          {failedBets.map((bet) => (
-            <div key={`failed-${bet.iid}`} style={{ ...STYLES.betCard, borderColor: 'var(--error)' }}>
-              <span style={{ fontSize: 'var(--text-sm)' }}>
-                ⚠ {bet.iid} <span style={{ color: 'var(--text-muted)' }}>· {bet.error}</span>
-              </span>
-              <button type="button" onClick={() => handleCopyIid(bet.iid)} title="Copy bet IID" style={STYLES.btnSecondary}>
-                Copy IID
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
       <div style={{ marginTop: 'var(--space-4)' }}>
         <button type="button" onClick={() => setManualOpen(!manualOpen)} style={STYLES.toggle}>
           {manualOpen ? '▼' : '▶'} Or enter manually (game, currency, min. bet)
@@ -474,6 +488,8 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
           </div>
         )}
       </div>
+
+      <ProblemBox problems={problems} />
     </div>
   )
 }

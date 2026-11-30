@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { extractBetIds } from './forumBetIds'
+import { extractBetIds, findUnrecognizedBetIds } from './forumBetIds'
 
 const ID = 'house:537134637134'
 const UUID = '7e882c81-7c1b-412d-ae0b-96ee46561eda'
@@ -38,5 +38,19 @@ describe('extractBetIds', () => {
     expect(extractBetIds('my house: 500000 and casino: cafe, house:12, house: 1,000')).toEqual([])
     expect(extractBetIds('')).toEqual([])
     expect(extractBetIds(null)).toEqual([])
+  })
+})
+
+describe('findUnrecognizedBetIds', () => {
+  it('reports id-like text that was not recognised', () => {
+    expect(findUnrecognizedBetIds('house#537134637134 and house:537.134.637.134')).toEqual([
+      'house#537134637134',
+      'house:537.134.637.134',
+    ])
+  })
+  it('stays silent for recognised ids, prose and scripts', () => {
+    expect(
+      findUnrecognizedBetIds('house:537134637134 House: 537,134,637,134 casino: best game, house: 12 <script>house=12345678</script>')
+    ).toEqual([])
   })
 })
