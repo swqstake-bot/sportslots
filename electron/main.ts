@@ -147,6 +147,23 @@ function isCloudflareChallengeHtml(html: string): boolean {
   );
 }
 
+/**
+ * Forum: echte Cloudflare-Prüfseite? Seiten mit Beiträgen nie — Cloudflare bettet „challenge-platform“-Skripte
+ * auch in normale Seiten ein. Der Titel ist lokalisiert („Nur einen Moment…“), daher auch _cf_chl_opt.
+ * (Gleiche Logik: src/components/Casino/utils/forumChallenge.js)
+ */
+function isForumChallengeHtml(html: string): boolean {
+  const h = String(html || '').toLowerCase();
+  if (/data-role=["']commentcontent["']|cpost_contentwrap|ipscomment_content/.test(h)) return false;
+  return (
+    /<title>\s*(just a moment|nur einen moment|attention required)/.test(h) ||
+    h.includes('_cf_chl_opt') ||
+    h.includes('cf-browser-verification') ||
+    h.includes('id="challenge-form"') ||
+    h.includes('id="challenge-running"')
+  );
+}
+
 type StakeLoginWindowOptions = {
   /** After 403/CF: keep the window open until GraphQL from this window succeeds — do not close on a leftover session cookie. */
   requireLiveApi?: boolean;
@@ -246,6 +263,8 @@ function waitForForumContentOrCf(w: BrowserWindow): Promise<void> {
         const isCf = () => {
           const t = (document.title || '').toLowerCase();
           return t.includes('just a moment')
+            || t.includes('nur einen moment')
+            || !!window._cf_chl_opt
             || !!document.querySelector('#challenge-form, .cf-browser-verification, #cf-challenge-running, #challenge-body-text');
         };
         const hasTopic = () => !!document.querySelector(
@@ -289,7 +308,12 @@ function loadForumUrlInScrapeWindow(url: string): Promise<{ html: string; finalU
       timeoutId = setTimeout(() => reject(new Error('Forum page load timeout')), 45000);
     });
     const load = (async () => {
-      await w.loadURL(url);
+      try {
+        await w.loadURL(url);
+      } catch (err) {
+        // ERR_ABORTED: Seite hat selbst weitergeleitet — geladenes Ziel trotzdem auswerten.
+        if ((err as { code?: string })?.code !== 'ERR_ABORTED') throw err;
+      }
       if (w.isDestroyed()) throw new Error('Forum scrape window closed');
       await waitForForumContentOrCf(w);
     })();
@@ -358,14 +382,17 @@ function openForumCloudflareChallenge(startUrl?: string): Promise<boolean> {
           finish(hasCf || cookies.length > 0);
           return;
         }
-        let title = '';
+        let html = '';
         try {
-          title = String((await forumChallengeWin.webContents.executeJavaScript('document.title')) || '');
+          html = String((await forumChallengeWin.webContents.executeJavaScript(
+            "document.readyState === 'complete' ? document.documentElement.outerHTML : ''"
+          )) || '');
         } catch {
           /* ignore */
         }
-        const stillCf = title.toLowerCase().includes('just a moment');
-        if (!stillCf && title && (hasCf || cookies.length > 0)) {
+        // Erst schließen, wenn wirklich Forum-Inhalt da ist (nicht während der Prüfung).
+        const solved = /ips[a-z]*_|data-role=|\/topic\//i.test(html) && !isForumChallengeHtml(html);
+        if (solved && (hasCf || cookies.length > 0)) {
           clearInterval(poll);
           setTimeout(() => finish(true), 2000);
         }
@@ -2906,14 +2933,14 @@ ipcMain.handle(
     const allowChallenge = payload?.allowChallenge !== false;
     try {
       let loaded = await loadForumUrlInScrapeWindow(url);
-      let cloudflare = isCloudflareChallengeHtml(loaded.html);
+      let cloudflare = isForumChallengeHtml(loaded.html);
 
       // Interactive CF: open visible window once, then retry via the same partition.
       if (cloudflare && allowChallenge) {
         console.warn('[forum-scraper] Cloudflare challenge detected — opening challenge window');
         await openForumCloudflareChallenge(url);
         loaded = await loadForumUrlInScrapeWindow(url);
-        cloudflare = isCloudflareChallengeHtml(loaded.html);
+        cloudflare = isForumChallengeHtml(loaded.html);
       }
 
       if (cloudflare) {

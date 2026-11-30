@@ -2,7 +2,7 @@
  * Forum challenge for verification — paste a forum thread URL and load bets.
  */
 import { useState, useCallback, useMemo, useEffect } from 'react'
-import { loadForumBets, scrapeForumBets } from '../api/forumScraper'
+import { loadForumBets, retryForumPages, scrapeForumBets } from '../api/forumScraper'
 import { buildSelectableCurrencyOptions } from '../constants/currencies'
 import { useStakeSiteStore } from '../../../store/stakeSiteStore'
 import { useUserStore } from '../../../store/userStore'
@@ -85,7 +85,7 @@ const STYLES = {
 const PROBLEM_LABELS = { page: 'Seite', id: 'Bet-ID', bet: 'Wette' }
 
 /** Kleine Fehler-Box unten — nur sichtbar, wenn beim Scan etwas schiefging. */
-function ProblemBox({ problems, onRetry, busy }) {
+function ProblemBox({ problems, onRetry, onRetryPages, busy }) {
   const [copied, setCopied] = useState(false)
   if (!problems.length) return null
   const text = problems.map((p) => `[${PROBLEM_LABELS[p.type] || p.type}] ${p.where}: ${p.message}`).join('\n')
@@ -96,6 +96,11 @@ function ProblemBox({ problems, onRetry, busy }) {
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-2)', marginBottom: 'var(--space-1)' }}>
         <span style={{ color: 'var(--error)', fontWeight: 600 }}>⚠ {problems.length} Problem(e) beim Auswerten</span>
+        {problems.some((p) => p.page) && (
+          <button type="button" style={{ ...STYLES.toggle, color: 'var(--accent)' }} onClick={onRetryPages} disabled={busy}>
+            {busy ? 'Lädt…' : 'Fehlende Seiten erneut laden'}
+          </button>
+        )}
         {problems.some((p) => p.type === 'bet') && (
           <button type="button" style={{ ...STYLES.toggle, color: 'var(--accent)' }} onClick={onRetry} disabled={busy}>
             {busy ? 'Lädt…' : 'Fehlgeschlagene erneut laden'}
@@ -147,6 +152,8 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
   const [error, setError] = useState('')
   const [bets, setBets] = useState([])
   const [problems, setProblems] = useState([])
+  /** URL des zuletzt geladenen Threads — das Eingabefeld kann inzwischen geändert sein. */
+  const [scannedUrl, setScannedUrl] = useState('')
   const [totalScraped, setTotalScraped] = useState(0)
   const [totalPages, setTotalPages] = useState(0)
   const [manualOpen, setManualOpen] = useState(false)
@@ -230,6 +237,7 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
       localStorage.setItem(FORUM_URL_STORAGE_KEY, url)
     } catch {}
     setLoading(true)
+    setScannedUrl(url)
     setProgress({ done: 0, total: 0, label: '' })
     try {
       const result = await scrapeForumBets(url, accessToken, {
@@ -250,26 +258,42 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
     }
   }, [forumUrl, accessToken, refreshForumSession])
 
-  const handleRetryFailed = useCallback(async () => {
-    const ids = problems.filter((p) => p.type === 'bet').map((p) => p.where)
-    if (!ids.length) return
+  const runRetry = useCallback(async (load, keepProblem) => {
     setLoading(true)
     try {
-      const result = await loadForumBets(ids, accessToken, (done, total, label) =>
-        setProgress({ done, total, label: label || '' })
-      )
+      const result = await load((done, total, label) => setProgress({ done, total, label: label || '' }))
       setBets((prev) => {
         const known = new Set(prev.map((b) => b.id || b.iid))
         return [...prev, ...result.bets.filter((b) => !known.has(b.id || b.iid))]
       })
-      setProblems((prev) => [...prev.filter((p) => p.type !== 'bet'), ...result.problems])
+      setProblems((prev) => {
+        const next = [...prev.filter(keepProblem), ...result.problems]
+        const seen = new Set()
+        return next.filter((p) => {
+          const key = `${p.type}|${p.where}|${p.message}`
+          return seen.has(key) ? false : seen.add(key)
+        })
+      })
+      if (result.totalScraped) setTotalScraped((n) => n + result.totalScraped)
     } catch (e) {
       setError(e?.message || 'Failed to load')
     } finally {
       setLoading(false)
       setProgress({ done: 0, total: 0, label: '' })
     }
-  }, [problems, accessToken])
+  }, [])
+
+  const handleRetryFailed = useCallback(() => {
+    const ids = problems.filter((p) => p.type === 'bet').map((p) => p.where)
+    if (ids.length) void runRetry((cb) => loadForumBets(ids, accessToken, cb), (p) => p.type !== 'bet')
+  }, [problems, accessToken, runRetry])
+
+  const handleRetryPages = useCallback(() => {
+    const pages = [...new Set(problems.filter((p) => p.page).map((p) => p.page))].sort((a, b) => a - b)
+    if (pages.length && scannedUrl) {
+      void runRetry((cb) => retryForumPages(scannedUrl, pages, accessToken, { onProgress: cb }), (p) => !p.page)
+    }
+  }, [problems, accessToken, scannedUrl, runRetry])
 
   const challengeGame = useMemo(() => {
     if (bets.length === 0) return null
@@ -515,7 +539,7 @@ export default function ForumChallengeView({ accessToken = '', webSlots = [], on
         )}
       </div>
 
-      <ProblemBox problems={problems} onRetry={handleRetryFailed} busy={loading} />
+      <ProblemBox problems={problems} onRetry={handleRetryFailed} onRetryPages={handleRetryPages} busy={loading} />
     </div>
   )
 }

@@ -6,6 +6,7 @@
 import { StakeApi } from '../../../api/client'
 import { logApiCall } from '../utils/apiLogger'
 import { fetchAllRateLimited, isRateLimitMessage } from '../utils/rateLimitedFetch'
+import { isForumChallengeHtml } from '../utils/forumChallenge'
 import { extractBetIds, findUnrecognizedBetIds } from '../utils/forumBetIds'
 
 /** Alle Wett-Typen — fehlende Fragmente ergaben „Unknown“ mit 0.00x. EvolutionBet kennt kein updatedAt. */
@@ -247,19 +248,6 @@ function parseTotalPages(html) {
   return null
 }
 
-function isCloudflareChallengeHtml(html) {
-  const h = String(html || '').toLowerCase()
-  if (!h) return false
-  return (
-    h.includes('<title>just a moment...</title>')
-    || h.includes('just a moment...')
-    || h.includes('cf-browser-verification')
-    || h.includes('cf-challenge')
-    || h.includes('challenge-platform')
-    || (h.includes('cdn-cgi/challenge-platform') && h.includes('cloudflare'))
-  )
-}
-
 /**
  * Fetch via Electron BrowserWindow + persist:stakecommunity-forum (Appeals Monitor pattern).
  * Never use Node proxyRequest for forum HTML — Cloudflare always 403s non-browser TLS/JA3.
@@ -268,17 +256,15 @@ async function fetchForumPageViaSession(pageUrl, referer, allowChallenge = true)
   if (!window.electronAPI?.forumFetchTopicHtml) return null
   const r = await window.electronAPI.forumFetchTopicHtml({ url: pageUrl, referer, allowChallenge })
   if (!r || r.skipped) return null
-  if (!r.ok && !r.data) return null
   const data = typeof r.data === 'string' ? r.data : ''
-  const cloudflare = Boolean(r.cloudflare) || isCloudflareChallengeHtml(data)
+  if (!r.ok && !data) throw new Error(r.error || 'Seite konnte nicht geladen werden')
+  const cloudflare = Boolean(r.cloudflare) || isForumChallengeHtml(data)
   return {
     status: cloudflare ? 403 : (r.status || 0),
     statusText: r.statusText || '',
-    headers: {},
     data,
     finalUrl: r.finalUrl || pageUrl,
     cloudflare,
-    error: r.error,
   }
 }
 
@@ -300,14 +286,57 @@ async function fetchForumPageSmart(pageUrl, referer, allowChallenge = true) {
   )
 }
 
+const PAGE_DELAY_MS = 1200
+const CF_MESSAGE = 'Cloudflare-Prüfung nicht abgeschlossen'
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+function forumPageUrl(baseUrl, page) {
+  const base = baseUrl.replace(/\/$/, '')
+  return page <= 1 ? `${base}/` : `${base}/page/${page}/`
+}
+
+/**
+ * Eine Thread-Seite laden. Zeigt Cloudflare eine Prüfung, öffnet sich das Forum-Fenster und der User bestätigt sie
+ * selbst; danach wird dieselbe Seite nochmal geladen.
+ */
+async function fetchThreadPage(pageUrl, page, referer, onProgress, pageDelayMs) {
+  let res = null
+  try {
+    res = await fetchForumPageSmart(pageUrl, referer, false)
+  } catch {
+    // Einmal wiederholen, bevor die Seite als fehlend gilt.
+    await sleep(pageDelayMs * 2)
+    res = await fetchForumPageSmart(pageUrl, referer, false)
+  }
+  if (res.cloudflare || res.status === 403) {
+    onProgress?.(0, 0, `Cloudflare-Prüfung auf Seite ${page} – bitte im Fenster bestätigen`)
+    res = await fetchForumPageSmart(pageUrl, referer, true)
+  }
+  return res
+}
+
+/** IDs und nicht erkannte IDs einer Seite einsammeln. */
+function collectPage(html, page, allIds, problems, unrecognized) {
+  const pageIds = extractBetIds(html)
+  for (const id of pageIds) allIds.add(id)
+  for (const raw of findUnrecognizedBetIds(html)) {
+    if (unrecognized.has(raw)) continue
+    unrecognized.add(raw)
+    problems.push({ type: 'id', where: `Seite ${page}`, message: `Bet-ID nicht erkannt: ${raw}` })
+  }
+  return pageIds
+}
+
 /**
  * Lädt Forum-Thread (alle Seiten), extrahiert Bet-IIDs und holt Details.
+ * Eine fehlende Seite beendet den Scan nicht; bei abgebrochener Cloudflare-Prüfung oder zwei Fehlern in Folge
+ * werden die restlichen Seiten als fehlend gemeldet (Nachladen über retryForumPages).
  * @param {string} forumUrl - https://stakecommunity.com/topic/...
  * @param {string} accessToken - Unused in Electron
- * @param {Object} opts - { onProgress?: (done, total, page?) => void, maxBets?: number } – maxBets nur für Notfall-Limit (default: alle)
+ * @param {Object} opts - { onProgress?: (done, total, label?) => void, maxBets?: number, pageDelayMs?: number }
  */
 export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
-  const { onProgress, maxBets = 9999 } = opts
+  const { onProgress, maxBets = 9999, pageDelayMs = PAGE_DELAY_MS } = opts
   const url = (forumUrl || '').trim()
   if (!url || !url.includes('stakecommunity.com/topic/')) {
     throw new Error('Please enter a valid Stake Community topic URL (https://stakecommunity.com/topic/...)')
@@ -315,153 +344,85 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
 
   const baseUrl = getTopicBaseUrl(url)
 
-  if (!window.electronAPI?.proxyRequest) {
-    throw new Error('Electron proxy is not available.')
-  }
-
   if (!window.electronAPI?.forumFetchTopicHtml) {
     throw new Error('Forum scraper requires Electron BrowserWindow fetch (forumFetchTopicHtml).')
   }
 
   let referer = 'https://stakecommunity.com/'
-
   const allIds = new Set()
-  /** Für die Fehler-Box: { type: 'page'|'id'|'bet', where, message } */
+  /** Für die Fehler-Box: { type: 'page'|'id'|'bet', where, message, page? } */
   const problems = []
   const unrecognized = new Set()
-  let pagesOk = 0
   let totalPagesHint = 1
   let page = 0
-  let currentUrl = `${baseUrl.replace(/\/$/, '')}/`
+  let failuresInRow = 0
+  let currentUrl = forumPageUrl(baseUrl, 1)
   const visited = new Set()
   const maxPages = 100
   const startedAt = Date.now()
-  let forum403Logged = false
-  /** Only auto-open the CF challenge window on the first page. */
-  let allowChallenge = true
+  const missingPage = (n, message) => problems.push({ type: 'page', page: n, where: `Seite ${n}`, message })
 
-  while (page < maxPages && currentUrl) {
-    if (visited.has(currentUrl)) break
+  while (page < maxPages && currentUrl && !visited.has(currentUrl)) {
     visited.add(currentUrl)
     page += 1
+    onProgress?.(0, 0, `Seite ${page}${totalPagesHint > 1 ? `/${totalPagesHint}` : ''}`)
 
+    let error = ''
+    let stop = false
+    let html = ''
+    let resolvedBase = currentUrl
     try {
-      const res = await fetchForumPageSmart(currentUrl, referer, allowChallenge)
-      allowChallenge = false
-
-      if (res.status === 404 || res.status >= 500) {
-        logApiCall({
-          type: 'forum/scrape/page',
-          endpoint: currentUrl,
-          request: { page, totalPagesHint },
-          response: { status: res.status, statusText: res.statusText || '', finalUrl: res.finalUrl || '' },
-          error: `Forum page HTTP ${res.status} — pagination stopped`,
-          durationMs: null,
-        })
-        // 404 hinter der letzten Seite ist das normale Ende der Paginierung.
-        if (res.status !== 404 || page === 1 || page <= totalPagesHint) {
-          problems.push({ type: 'page', where: `Seite ${page}`, message: `HTTP ${res.status} — Scan hier abgebrochen` })
-        }
-        break
+      const res = await fetchThreadPage(currentUrl, page, referer, onProgress, pageDelayMs)
+      html = typeof res.data === 'string' ? res.data : String(res.data ?? '')
+      resolvedBase = res.finalUrl || currentUrl
+      if (res.cloudflare || res.status === 403) {
+        error = CF_MESSAGE
+        stop = true
+      } else if (res.status === 404 && page > 1 && page > totalPagesHint) {
+        break // normales Ende der Paginierung
+      } else if (res.status === 404 || res.status >= 500) {
+        error = `HTTP ${res.status}`
       }
-
-      const html = typeof res.data === 'string' ? res.data : String(res.data ?? '')
-      const cloudflare = Boolean(res.cloudflare) || isCloudflareChallengeHtml(html)
-
-      if ((res.status === 403 || cloudflare) && !forum403Logged) {
-        forum403Logged = true
-        logApiCall({
-          type: 'forum/scrape/page',
-          endpoint: currentUrl,
-          request: { page, totalPagesHint },
-          response: {
-            status: res.status,
-            finalUrl: res.finalUrl || '',
-            htmlPreview: html.slice(0, 400),
-            cloudflare: true,
-          },
-          error: 'Forum page HTTP 403 (blocked / Cloudflare / login wall?)',
-          durationMs: null,
-        })
-      }
-
-      if (res.status === 403 || cloudflare) {
-        throw new Error(
-          'Forum blocked by Cloudflare. Complete the challenge window (or use Stake Community login), then Load again.'
-        )
-      }
-
-      const resolvedBase = res.finalUrl || currentUrl
-      referer = resolvedBase
-
-      if (page === 1) {
-        const parsed = parseTotalPages(html)
-        if (parsed) totalPagesHint = Math.min(parsed, maxPages)
-      }
-
-      const pageIds = extractBetIds(html)
-      for (const id of pageIds) allIds.add(id)
-      pagesOk += 1
-      for (const raw of findUnrecognizedBetIds(html)) {
-        if (unrecognized.has(raw)) continue
-        unrecognized.add(raw)
-        problems.push({ type: 'id', where: `Seite ${page}`, message: `Bet-ID nicht erkannt: ${raw}` })
-      }
-
-      if (onProgress) {
-        onProgress(0, 0, `Page ${page}${totalPagesHint > 1 ? `/${totalPagesHint}` : ''}`)
-      }
-
-      const relNextRaw = extractRelNextHref(html)
-      const relNext = relNextRaw ? absolutizeForumUrl(relNextRaw, resolvedBase) : null
-
-      if (page > 1 && pageIds.length === 0 && !relNext) {
-        if (typeof import.meta !== 'undefined' && import.meta.env?.DEV) {
-          console.warn('[forum/scrape] Stopping: no bet IDs on page', page, currentUrl)
-        }
-        logApiCall({
-          type: 'forum/scrape/page',
-          endpoint: currentUrl,
-          request: { page, totalPagesHint, reason: 'pagination_end_empty_page' },
-          response: { idsOnPage: 0 },
-          error: null,
-          level: 'info',
-          durationMs: null,
-        })
-        break
-      }
-
-      let nextUrl = null
-      if (relNext && relNext !== currentUrl) {
-        nextUrl = relNext
-      } else if (totalPagesHint > 1 && page >= totalPagesHint) {
-        nextUrl = null
-      } else {
-        const nextNum = page + 1
-        if (nextNum > maxPages) nextUrl = null
-        else nextUrl = `${baseUrl.replace(/\/$/, '')}/page/${nextNum}/`
-      }
-
-      currentUrl = nextUrl
-      if (currentUrl) await new Promise((r) => setTimeout(r, 150))
     } catch (e) {
-      console.error('Forum page fetch failed', page, currentUrl, e)
-      problems.push({ type: 'page', where: `Seite ${page}`, message: `${e?.message || String(e)} — Scan hier abgebrochen, weitere Seiten fehlen` })
+      error = e?.message || String(e)
+    }
+
+    let nextUrl = null
+    if (error) {
+      failuresInRow += 1
       logApiCall({
         type: 'forum/scrape/page',
         endpoint: currentUrl,
         request: { page, totalPagesHint },
-        response: null,
-        error: e?.message || String(e),
+        response: { finalUrl: resolvedBase, htmlPreview: html.slice(0, 400) },
+        error,
         durationMs: null,
       })
-      break
+      missingPage(page, error)
+      if (stop || failuresInRow >= 2) {
+        for (let n = page + 1; n <= totalPagesHint; n++) missingPage(n, `nicht geladen (${error})`)
+        break
+      }
+      if (page < totalPagesHint) nextUrl = forumPageUrl(baseUrl, page + 1)
+    } else {
+      failuresInRow = 0
+      referer = resolvedBase
+      if (page === 1) {
+        const parsed = parseTotalPages(html)
+        if (parsed) totalPagesHint = Math.min(parsed, maxPages)
+      }
+      const pageIds = collectPage(html, page, allIds, problems, unrecognized)
+      const relNextRaw = extractRelNextHref(html)
+      const relNext = relNextRaw ? absolutizeForumUrl(relNextRaw, resolvedBase) : null
+      if (relNext && relNext !== currentUrl) nextUrl = relNext
+      else if (page < totalPagesHint) nextUrl = forumPageUrl(baseUrl, page + 1)
+      else if (totalPagesHint === 1 && pageIds.length > 0) nextUrl = forumPageUrl(baseUrl, page + 1)
     }
+
+    currentUrl = nextUrl
+    if (currentUrl) await sleep(pageDelayMs)
   }
 
-  if (pagesOk < totalPagesHint) {
-    problems.push({ type: 'page', where: 'Thread', message: `Nur ${pagesOk} von ${totalPagesHint} Seiten geladen` })
-  }
   const ids = Array.from(allIds)
   if (ids.length === 0) {
     logApiCall({
@@ -501,4 +462,36 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
     durationMs: Date.now() - startedAt,
   })
   return out
+}
+
+/**
+ * Fehlende Thread-Seiten nachladen („Fehlende Seiten erneut laden“).
+ * @param {string} forumUrl
+ * @param {number[]} pages
+ */
+export async function retryForumPages(forumUrl, pages, accessToken, opts = {}) {
+  const { onProgress, pageDelayMs = PAGE_DELAY_MS } = opts
+  const baseUrl = getTopicBaseUrl(forumUrl)
+  const allIds = new Set()
+  const problems = []
+  const unrecognized = new Set()
+  for (let i = 0; i < pages.length; i++) {
+    const page = pages[i]
+    const missing = (n, message) => problems.push({ type: 'page', page: n, where: `Seite ${n}`, message })
+    onProgress?.(i, pages.length, `Seite ${page} (${i + 1}/${pages.length})`)
+    try {
+      const res = await fetchThreadPage(forumPageUrl(baseUrl, page), page, forumPageUrl(baseUrl, 1), onProgress, pageDelayMs)
+      if (res.cloudflare || res.status === 403) {
+        for (const n of pages.slice(i)) missing(n, CF_MESSAGE)
+        break
+      }
+      if (res.status >= 400) missing(page, `HTTP ${res.status}`)
+      else collectPage(String(res.data ?? ''), page, allIds, problems, unrecognized)
+    } catch (e) {
+      missing(page, e?.message || String(e))
+    }
+    if (i + 1 < pages.length) await sleep(pageDelayMs)
+  }
+  const loaded = await loadForumBets([...allIds], accessToken, onProgress)
+  return { bets: loaded.bets, problems: [...problems, ...loaded.problems], totalScraped: allIds.size }
 }

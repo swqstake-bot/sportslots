@@ -1,4 +1,8 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.335': [
+    '🐛 Forum-Challenge: Scan bricht nach Seite 1 nicht mehr bei Cloudflare ab — das Prüf-Fenster öffnet sich auf jeder Seite und bleibt offen, bis du bestätigt hast',
+    '✨ Forum-Challenge: „Fehlende Seiten erneut laden“ in der Fehler-Box, Pause zwischen den Seiten, Fortschritt „Seite x/y“',
+  ],
   '1.0.334': [
     '🐛 Forum-Challenge: bei „Request limit reached“ wird gewartet und wiederholt — vorher fehlten diese Wetten in der Auswertung',
     '✨ Forum-Challenge: kleine Fehler-Box unten — zeigt nicht geladene Seiten (z. B. Cloudflare), nicht erkannte Bet-IDs und fehlgeschlagene Wett-Abfragen, mit Kopieren-Button',
