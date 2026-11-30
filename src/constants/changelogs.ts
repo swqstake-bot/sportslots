@@ -1,5 +1,6 @@
 export const CHANGELOGS: Record<string, string[]> = {
   '1.0.334': [
+    '🐛 Forum-Challenge: bei „Request limit reached“ wird gewartet und wiederholt — vorher fehlten diese Wetten in der Auswertung',
     '✨ Forum-Challenge: kleine Fehler-Box unten — zeigt nicht geladene Seiten (z. B. Cloudflare), nicht erkannte Bet-IDs und fehlgeschlagene Wett-Abfragen, mit Kopieren-Button',
   ],
   '1.0.333': [

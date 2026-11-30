@@ -5,6 +5,7 @@
 
 import { StakeApi } from '../../../api/client'
 import { logApiCall } from '../utils/apiLogger'
+import { fetchAllRateLimited, isRateLimitMessage } from '../utils/rateLimitedFetch'
 import { extractBetIds, findUnrecognizedBetIds } from '../utils/forumBetIds'
 
 /** Alle Wett-Typen — fehlende Fragmente ergaben „Unknown“ mit 0.00x. EvolutionBet kennt kein updatedAt. */
@@ -117,7 +118,7 @@ async function fetchBetDetails(accessToken, betIdentifier) {
       const skip = msg.includes('incorrect input') || msg.includes('not found') || msg.includes('valid unique id') || msg.includes('stringpattern')
       if (skip) continue
       console.warn('BetLookup', betIdentifier, e?.message || e)
-      return { failed: true, iid: betIdentifier, error: e?.message || String(e) }
+      return { failed: true, iid: betIdentifier, error: e?.message || String(e), rateLimited: isRateLimitMessage(msg) }
     }
   }
 
@@ -128,6 +129,48 @@ async function fetchBetDetails(accessToken, betIdentifier) {
   } catch (_) {}
   const preview = await fetchBetPreviewRest(variants[0] || betIdentifier, sessionToken)
   return preview || { failed: true, iid: betIdentifier, error: 'Wette bei Stake nicht gefunden' }
+}
+
+/** Geladene Wetten dieser Sitzung — erneutes Laden eines Threads kostet so keine Abfragen. */
+const betCache = new Map()
+
+/**
+ * Wetten zu IDs laden (mit Warten/Wiederholen bei Stake-Limit). Auch für „Fehlgeschlagene erneut laden“.
+ * @returns {Promise<{ bets: object[], problems: { type: string, where: string, message: string }[] }>}
+ */
+export async function loadForumBets(ids, accessToken, onProgress) {
+  const fetchCached = async (id) => {
+    const bet = await fetchBetDetails(accessToken, id)
+    if (bet && !bet.failed) betCache.set(id, bet)
+    return bet
+  }
+  const missing = ids.filter((id) => !betCache.has(id))
+  const cachedCount = ids.length - missing.length
+  const results = await fetchAllRateLimited(missing, fetchCached, {
+    onProgress: (done, _total, waitMs) =>
+      onProgress?.(
+        cachedCount + done,
+        ids.length,
+        `Bet ${cachedCount + done}/${ids.length}${waitMs ? ` · Stake-Limit, warte ${waitMs / 1000}s` : ''}`
+      ),
+  })
+  const fresh = new Map(missing.map((id, i) => [id, results[i]]))
+  const bets = []
+  const problems = []
+  const seen = new Set()
+  for (const id of ids) {
+    const b = betCache.get(id) || fresh.get(id)
+    if (b?.failed) {
+      problems.push({ type: 'bet', where: id, message: b.error })
+    } else if (b) {
+      // casino:123 und house:123 sind dieselbe Wette
+      const key = b.id || b.iid
+      if (seen.has(key)) continue
+      seen.add(key)
+      bets.push(b)
+    }
+  }
+  return { bets, problems }
 }
 
 /** Basis-URL ohne /page/N/ und ohne ?page= – für Paginierung */
@@ -433,18 +476,9 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
   }
 
   const toFetch = ids.slice(0, maxBets)
-  const CONCURRENCY = 3
-  const bets = []
-  for (let i = 0; i < toFetch.length; i += CONCURRENCY) {
-    const batch = toFetch.slice(i, i + CONCURRENCY)
-    const batchResults = await Promise.all(batch.map((id) => fetchBetDetails(accessToken, id)))
-    for (const b of batchResults) {
-      if (b?.failed) problems.push({ type: 'bet', where: b.iid, message: b.error })
-      else if (b) bets.push(b)
-    }
-    if (onProgress) onProgress(Math.min(i + CONCURRENCY, toFetch.length), toFetch.length, `Bet ${Math.min(i + CONCURRENCY, toFetch.length)}/${toFetch.length}`)
-    if (i + CONCURRENCY < toFetch.length) await new Promise((r) => setTimeout(r, 80))
-  }
+  const loaded = await loadForumBets(toFetch, accessToken, onProgress)
+  const { bets } = loaded
+  problems.push(...loaded.problems)
 
   const out = {
     bets,
