@@ -31,7 +31,7 @@ import { CASINO_BET_SESSION_CLEAR_EVENT } from '../utils/casinoBetSession'
 import { getSlotCurrency, setSlotCurrency } from '../utils/slotCurrencyConfig'
 import { getSlotBetAmount, setSlotBetAmount, pickClosestBetLevel } from '../utils/slotBetAmountConfig'
 import { subscribeHunterSlotTargets, getHunterSlotTargetsSnapshot } from '../utils/hunterSlotTargetsBridge'
-import { fetchCurrencyRates } from '../api/stakeChallenges'
+import { useCurrencyRates } from '../hooks/useCurrencyRates'
 import OriginalsProfitChart, { profitsToChartData } from './OriginalsProfitChart'
 import { useSlotRealtime } from './hooks/useSlotRealtime'
 import { getProviderSessionState } from '../api/providers/providerRuntime'
@@ -491,6 +491,8 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
   const [sessionStartAt, setSessionStartAt] = useState(null)
   const [slotHasFullSamples, setSlotHasFullSamples] = useState(false)
   const [isAutospinning, setIsAutospinning] = useState(false)
+  const isAutospinningRef = useRef(false)
+  isAutospinningRef.current = isAutospinning
   const [autospinProgress, setAutospinProgress] = useState(null)
   const autospinCancelRef = useRef(false)
   const sessionRef = useRef(null)
@@ -578,11 +580,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
   const [sessionStartBalance, setSessionStartBalance] = useState(null)
   const [wsBalance, setWsBalance] = useState(null)
   const [balanceFromPlaceBet, setBalanceFromPlaceBet] = useState(null)
-  const [currencyRates, setCurrencyRates] = useState({})
-  useEffect(() => {
-    if (!accessToken) return
-    fetchCurrencyRates(accessToken).then(setCurrencyRates).catch(() => setCurrencyRates({}))
-  }, [accessToken])
+  const currencyRates = useCurrencyRates()
   const toUsdMajor = useCallback((amountMinor, curr) => {
     if (amountMinor == null || amountMinor === 0) return Number(amountMinor || 0)
     const conv = convertMinorToUsdMajor(amountMinor, curr, currencyRates)
@@ -772,6 +770,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
     sessionStartAt,
     sessionBetsDeduped,
     stats: enrichedStats,
+    currencyRates,
     isRunning: !!isAutospinning,
     hasSession: !!session,
     isStarting: !!loading,
@@ -781,7 +780,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
     betLabel: formatBetLabel(getEffectiveBetAmount(betAmount, extraBet, slot.slug, session), effectiveTarget, (providerMeta?.betDisplayDivisor && (!Array.isArray(providerMeta?.betDisplayDivisorSlots) || providerMeta.betDisplayDivisorSlots.includes(slot?.slug))) ? { displayDivisor: providerMeta.betDisplayDivisor } : undefined),
     error,
     }
-  }, [workbenchInstanceId, slot.slug, slot.name, slot.providerId, sessionStartAt, sessionBetsDeduped, enrichedStats, isAutospinning, session, loading, spinLoading, effectiveSource, effectiveTarget, betAmount, extraBet, error])
+  }, [workbenchInstanceId, slot.slug, slot.name, slot.providerId, sessionStartAt, sessionBetsDeduped, enrichedStats, currencyRates, isAutospinning, session, loading, spinLoading, effectiveSource, effectiveTarget, betAmount, extraBet, error])
 
   const onWorkbenchSessionPublishRef = useRef(onWorkbenchSessionPublish)
   onWorkbenchSessionPublishRef.current = onWorkbenchSessionPublish
@@ -883,6 +882,8 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
   useEffect(() => {
     if (initialBetHint != null && initialBetHint > 0) return
     if (initialMinBetUsd == null || initialMinBetUsd <= 0) return
+    // Late FX rates (retry) must not change the stake of a running autospin.
+    if (isAutospinningRef.current) return
     const minCents = Math.round(Number(initialMinBetUsd) * 100)
     if (!Number.isFinite(minCents) || minCents <= 0) return
     const levels = session?.betLevels?.length ? session.betLevels : baseBetLevels

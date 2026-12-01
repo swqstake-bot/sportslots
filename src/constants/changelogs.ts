@@ -1,4 +1,9 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.337': [
+    '🐛 Wechselkurse laden wieder: Stake hat die Kurs-Abfrage geändert, deshalb kamen gar keine Kurse mehr an — BTC, ETH, LTC, EUR & Co. werden jetzt überall wieder in USD umgerechnet (Slots-Statistik, Netto-Chart, Wallet, Challenges, Logger)',
+    '🐛 Slots-Statistik: Balance wird wieder angezeigt — bei „All“ die Balance des zuletzt gespielten Slots',
+    '🐛 Wenn die Kurse nicht laden, wird nach 15 Sekunden neu versucht und die letzten guten Kurse bleiben erhalten',
+  ],
   '1.0.336': [
     '🐛 Slots-Statistik: Spins in BTC, ETH, LTC & Co. werden wieder in USD umgerechnet — Total wagered/won, Net, ROI, Balance und Netto-Chart zählen sie mit (vorher alles „FX not valued“ mit 0,00 USD)',
   ],

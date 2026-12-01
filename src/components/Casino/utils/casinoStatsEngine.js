@@ -216,6 +216,26 @@ export function entryUsdMajors(entry, rates = {}) {
   }
 }
 
+/**
+ * Balance (USD cents) of the most recently active session that has one, else null.
+ * `sessions`: workbench publish payloads ({ stats, sessionBetsDeduped, sessionStartAt }).
+ */
+export function pickLatestSessionBalance(sessions) {
+  let best = null
+  let bestAt = -1
+  for (const s of Array.isArray(sessions) ? sessions : []) {
+    const raw = s?.stats?.currentBalance
+    if (raw == null || !Number.isFinite(Number(raw))) continue
+    const bets = Array.isArray(s.sessionBetsDeduped) ? s.sessionBetsDeduped : []
+    const at = Number(bets[bets.length - 1]?.addedAt) || Number(s.sessionStartAt) || 0
+    if (at > bestAt) {
+      bestAt = at
+      best = Number(raw)
+    }
+  }
+  return best
+}
+
 export function entryStableKey(entry) {
   return toEntryKey(entry)
 }

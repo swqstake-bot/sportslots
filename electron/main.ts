@@ -850,8 +850,9 @@ function clearAllBetLogs(): void {
   }
 }
 
-const LOGGER_CURRENCY_CONFIG_QUERY = `query CurrencyConfiguration($isAcp: Boolean!) {
-  currencyConfiguration(isAcp: $isAcp) {
+// Keep in sync with stakeChallenges.js — Stake rejects the former `isAcp` argument.
+const LOGGER_CURRENCY_CONFIG_QUERY = `query CurrencyConfiguration {
+  currencyConfiguration {
     baseRates { currency baseRate }
   }
 }`;
@@ -1870,7 +1871,7 @@ ipcMain.handle('logger-fetch-currency-rates', async () => {
             },
             body: JSON.stringify({
                 query: LOGGER_CURRENCY_CONFIG_QUERY,
-                variables: { isAcp: false },
+                variables: {},
             }),
         });
         if (!res.ok) return {};

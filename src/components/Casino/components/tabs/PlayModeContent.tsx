@@ -241,6 +241,7 @@ export function PlayModeContent(props: PlayModeContentProps) {
         prevRow.targetCurrency === payload.targetCurrency &&
         prevRow.betLabel === payload.betLabel &&
         prevRow.error === payload.error &&
+        prevRow.currencyRates === payload.currencyRates &&
         prevRow.sessionBetsDeduped === payload.sessionBetsDeduped &&
         prevRow.stats === payload.stats
       ) {

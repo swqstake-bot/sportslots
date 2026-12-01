@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import StatsDisplay from '../../StatsDisplay'
 import OriginalsProfitChart, { profitsToChartData } from '../../OriginalsProfitChart'
 import { formatAmount } from '../../../utils/formatAmount'
 import {
   aggregateToStatsSnapshot,
   entryUsdMajors,
+  pickLatestSessionBalance,
   recomputeCasinoAggregate,
 } from '../../../utils/casinoStatsEngine'
-import { fetchCurrencyRates } from '../../../api/stakeChallenges'
+import { useCurrencyRates } from '../../../hooks/useCurrencyRates'
+import { mergeCurrencyRates } from '../../../utils/currencyRates'
 import { buildTopSessionMultis } from '../../../utils/stakeBetShareId'
 
 export type WorkbenchSessionPublish = {
@@ -17,6 +19,8 @@ export type WorkbenchSessionPublish = {
   sessionStartAt: number | null
   sessionBetsDeduped: any[]
   stats: any
+  /** FX map the slot control values its own stats with. */
+  currencyRates?: Record<string, number>
   isRunning?: boolean
   /** Presentation metadata from the actual mounted slot control. */
   hasSession?: boolean
@@ -38,7 +42,6 @@ type SlotWorkbenchStatsPanelProps = {
   sessionsById: Record<string, WorkbenchSessionPublish | undefined>
   filterId: string
   onFilterChange: (id: string) => void
-  currencyRates?: Record<string, number>
 }
 
 function buildCumUsdMajors(bets: any[], rates: Record<string, number>): number[] | null {
@@ -138,31 +141,13 @@ export function SlotWorkbenchStatsPanel({
   sessionsById,
   filterId,
   onFilterChange,
-  currencyRates: currencyRatesProp,
 }: SlotWorkbenchStatsPanelProps) {
   // Without rates every non-stablecoin spin (BTC/ETH/LTC…) was "FX not valued" and counted as 0 USD.
-  const [fetchedRates, setFetchedRates] = useState<Record<string, number>>({})
-  useEffect(() => {
-    if (currencyRatesProp && Object.keys(currencyRatesProp).length) return
-    let cancelled = false
-    const load = (force = false) => {
-      fetchCurrencyRates('', { force })
-        .then((map: Record<string, number>) => {
-          // Merge: a failed refresh returns only the USD pegs — keep the last good crypto rates.
-          if (!cancelled && map && typeof map === 'object') setFetchedRates((prev) => ({ ...prev, ...map }))
-        })
-        .catch(() => {})
-    }
-    load()
-    const timer = setInterval(() => load(true), 10 * 60 * 1000)
-    return () => {
-      cancelled = true
-      clearInterval(timer)
-    }
-  }, [currencyRatesProp])
-  const currencyRates = useMemo(
-    () => (currencyRatesProp && Object.keys(currencyRatesProp).length ? currencyRatesProp : fetchedRates),
-    [currencyRatesProp, fetchedRates]
+  // Session rates win so the All totals match the per-slot stats.
+  const ownRates = useCurrencyRates() as Record<string, number>
+  const currencyRates: Record<string, number> = useMemo(
+    () => mergeCurrencyRates(ownRates, ...instances.map((i) => sessionsById[i.id]?.currencyRates)),
+    [ownRates, instances, sessionsById]
   )
   const activeFilter = filterId === 'all' || instances.some((i) => i.id === filterId) ? filterId : 'all'
 
@@ -197,9 +182,14 @@ export function SlotWorkbenchStatsPanel({
     // slots within 2.5s would collapse incorrectly).
     const deduped = merged
     const agg = recomputeCasinoAggregate(deduped, currencyRates)
+    // Balance raw is in the last spin's currency — value it in that currency, not as USD.
+    const aggStats = aggregateToStatsSnapshot(agg, {
+      rates: currencyRates,
+      effectiveTarget: agg.lastCurrency || 'usd',
+    })
+    const sessionBalance = pickLatestSessionBalance(instances.map((i) => sessionsById[i.id]))
     const statsAll = enrichBiggestMulti(
-      // Balance raw is in the last spin's currency — value it in that currency, not as USD.
-      aggregateToStatsSnapshot(agg, { rates: currencyRates, effectiveTarget: agg.lastCurrency || 'usd' }),
+      sessionBalance != null ? { ...aggStats, currentBalance: sessionBalance } : aggStats,
       deduped
     )
     return {

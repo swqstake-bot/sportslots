@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { aggregateToStatsSnapshot, entryUsdMajors, recomputeCasinoAggregate } from './casinoStatsEngine'
+import {
+  aggregateToStatsSnapshot,
+  entryUsdMajors,
+  pickLatestSessionBalance,
+  recomputeCasinoAggregate,
+} from './casinoStatsEngine'
 import { getMinorFactor } from './currencyMeta'
 
 const rates = { btc: 100000, ltc: 80, usd: 1, usdt: 1 }
@@ -31,5 +36,27 @@ describe('casinoStatsEngine non-stablecoin FX', () => {
     expect(r.valued).toBe(true)
     expect(r.betUsd).toBeCloseTo(1)
     expect(r.winUsd).toBeCloseTo(5)
+  })
+})
+
+describe('pickLatestSessionBalance', () => {
+  const session = (currentBalance, addedAt, sessionStartAt = 0) => ({
+    stats: { currentBalance },
+    sessionBetsDeduped: addedAt ? [{ addedAt }] : [],
+    sessionStartAt,
+  })
+
+  it('takes the balance of the most recently active session', () => {
+    expect(pickLatestSessionBalance([session(500, 10), session(1234, 30), session(700, 20)])).toBe(1234)
+  })
+
+  it('skips sessions without a balance, keeps a real 0', () => {
+    expect(pickLatestSessionBalance([session(0, 10), session(null, 30), undefined])).toBe(0)
+  })
+
+  it('falls back to the session start and returns null without any balance', () => {
+    expect(pickLatestSessionBalance([session(500, 0, 5), session(600, 0, 9)])).toBe(600)
+    expect(pickLatestSessionBalance([session(null, 10), { stats: null }])).toBeNull()
+    expect(pickLatestSessionBalance(undefined)).toBeNull()
   })
 })

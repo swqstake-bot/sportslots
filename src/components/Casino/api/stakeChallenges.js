@@ -1,12 +1,34 @@
 import { StakeApi } from '../../../api/client'
 import { logApiCall } from '../utils/apiLogger'
 import { executeWithReliability } from '../../../utils/reliabilityRuntime'
+import { hasMarketRates, parseBaseRates, withCurrencyPegs } from '../utils/currencyRates'
 
-const CURRENCY_CONFIG_QUERY = `query CurrencyConfiguration($isAcp: Boolean!) {
-  currencyConfiguration(isAcp: $isAcp) {
+// Stake removed the `isAcp` argument (Nov 2026): sending it fails the whole query with
+// `Unknown argument "isAcp" on field "Query.currencyConfiguration"` on stake.com and stake.eu.
+export const CURRENCY_CONFIG_QUERY = `query CurrencyConfiguration {
+  currencyConfiguration {
     baseRates { currency baseRate }
   }
 }`
+
+const CURRENCY_RATES_CACHE_KEY = 'slotbot_currency_rates_cache'
+const CURRENCY_RATES_CACHE_TTL_MS = 30 * 60 * 1000
+/** A failed refresh may still return rates up to this age instead of the bare pegs. */
+const CURRENCY_RATES_STALE_MAX_MS = 60 * 60 * 1000
+
+/** In-memory copy: localStorage writes can fail silently (quota). */
+let ratesMemCache = null
+let ratesInflight = null
+
+function readCachedRates(maxAgeMs) {
+  let best = ratesMemCache
+  try {
+    const raw = localStorage.getItem(CURRENCY_RATES_CACHE_KEY)
+    const parsed = raw ? JSON.parse(raw) : null
+    if (parsed?.ts && hasMarketRates(parsed.map) && (!best || parsed.ts > best.ts)) best = parsed
+  } catch (_) {}
+  return best && Date.now() - best.ts < maxAgeMs ? best.map : null
+}
 
 /**
  * Holt Wechselkurse (Währung → USD). Gibt Map zurück: { usdt: 1, eur: 0.84, ... }
@@ -15,31 +37,22 @@ const CURRENCY_CONFIG_QUERY = `query CurrencyConfiguration($isAcp: Boolean!) {
  * @returns {Promise<Record<string, number>>}
  */
 export async function fetchCurrencyRates(accessToken, options = {}) {
-  const force = !!options?.force
-  const withPegs = (map) => {
-    const out = { ...(map || {}) }
-    for (const peg of ['usd', 'usdc', 'usdt']) {
-      if (!out[peg] || !(Number(out[peg]) > 0)) out[peg] = 1
-    }
-    // Stake.eu returns tiny/odd baseRates for gold/sweeps (HAR: gold≈0.000115).
-    // Workbench + slots treat GC/SC amounts as native major units (1:1) — always override.
-    for (const peg of ['gold', 'sweeps', 'xgc', 'xsc', 'xswp', 'gc', 'sc']) {
-      out[peg] = 1
-    }
-    return out
+  const cached = options?.force ? null : readCachedRates(CURRENCY_RATES_CACHE_TTL_MS)
+  if (cached) return withCurrencyPegs(cached)
+  // Several slots mount at once — share one request.
+  if (!ratesInflight) {
+    ratesInflight = loadCurrencyRates().finally(() => {
+      ratesInflight = null
+    })
   }
-  try {
-    const raw = force ? null : localStorage.getItem('slotbot_currency_rates_cache')
-    if (raw && !force) {
-      const { ts, map } = JSON.parse(raw)
-      if (map && ts && Date.now() - ts < 30 * 60 * 1000) {
-        return withPegs(map)
-      }
-    }
-  } catch (_) {}
+  const map = await ratesInflight
+  return withCurrencyPegs(map || readCachedRates(CURRENCY_RATES_STALE_MAX_MS))
+}
 
+/** Fresh rates from Stake, or null — a pegs-only result is never cached. */
+async function loadCurrencyRates() {
   const t0 = Date.now()
-  const variables = { isAcp: false }
+  const variables = {}
 
   try {
     const { result: response, attempts } = await executeWithReliability({
@@ -60,23 +73,16 @@ export async function fetchCurrencyRates(accessToken, options = {}) {
       durationMs: Date.now() - t0,
     })
 
-    const cfg = json?.currencyConfiguration
-    if (!cfg) {
-      return withPegs({})
-    }
-
-    const map = {}
-    for (const r of cfg.baseRates || []) {
-      const code = String(r?.currency || '').toLowerCase()
-      const usdRate = Number(r?.baseRate)
-      if (code && Number.isFinite(usdRate) && usdRate > 0) map[code] = usdRate
-    }
-    const finalMap = withPegs(map)
-
+    const map = parseBaseRates(json?.currencyConfiguration?.baseRates)
+    if (!hasMarketRates(map)) return null
+    ratesMemCache = { ts: Date.now(), map }
     try {
-      localStorage.setItem('slotbot_currency_rates_cache', JSON.stringify({ ts: Date.now(), map: finalMap }))
+      localStorage.setItem(
+        CURRENCY_RATES_CACHE_KEY,
+        JSON.stringify({ ts: ratesMemCache.ts, map: withCurrencyPegs(map) })
+      )
     } catch (_) {}
-    return finalMap
+    return map
   } catch (error) {
     logApiCall({
       type: 'stake/currencyConfiguration',
@@ -86,7 +92,7 @@ export async function fetchCurrencyRates(accessToken, options = {}) {
       error: error.message,
       durationMs: Date.now() - t0,
     })
-    return withPegs({})
+    return null
   }
 }
 
@@ -105,7 +111,7 @@ export async function fetchSupportedCurrencies(accessToken) {
   } catch (_) {}
 
   const t0 = Date.now()
-  const variables = { isAcp: false }
+  const variables = {}
 
   try {
     const { result: response, attempts } = await executeWithReliability({
