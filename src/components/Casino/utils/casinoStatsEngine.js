@@ -198,6 +198,24 @@ export function buildUsdSpinDelta(betMinor, winMinor, currencyCode, rates = {}) 
   }
 }
 
+/**
+ * USD majors (bet/win) for one bet-history row: frozen snapshot first, else live FX via rates.
+ * Missing FX → 0 (chart only; KPIs count those as fxMissing via applyCasinoSpinToAggregate).
+ */
+export function entryUsdMajors(entry, rates = {}) {
+  const curr = String(entry?.currencyCode || 'usd').toLowerCase()
+  const isStoppedBonus = !!entry?.stoppedBonus
+  const betMinor = Number(entry?.betAmount) || 0
+  const winMinor = isStoppedBonus ? 0 : Number(entry?.winAmount) || 0
+  const betUsd = resolveUsdMajor(betMinor, curr, rates, entry?.betUsdSnapshotMajor)
+  const winUsd = isStoppedBonus ? 0 : resolveUsdMajor(winMinor, curr, rates, entry?.winUsdSnapshotMajor)
+  return {
+    betUsd: typeof betUsd === 'number' && Number.isFinite(betUsd) ? betUsd : 0,
+    winUsd: typeof winUsd === 'number' && Number.isFinite(winUsd) ? winUsd : 0,
+    valued: typeof betUsd === 'number' && Number.isFinite(betUsd) && typeof winUsd === 'number' && Number.isFinite(winUsd),
+  }
+}
+
 export function entryStableKey(entry) {
   return toEntryKey(entry)
 }

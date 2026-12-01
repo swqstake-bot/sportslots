@@ -1,11 +1,13 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import StatsDisplay from '../../StatsDisplay'
 import OriginalsProfitChart, { profitsToChartData } from '../../OriginalsProfitChart'
 import { formatAmount } from '../../../utils/formatAmount'
 import {
   aggregateToStatsSnapshot,
+  entryUsdMajors,
   recomputeCasinoAggregate,
 } from '../../../utils/casinoStatsEngine'
+import { fetchCurrencyRates } from '../../../api/stakeChallenges'
 import { buildTopSessionMultis } from '../../../utils/stakeBetShareId'
 
 export type WorkbenchSessionPublish = {
@@ -39,27 +41,12 @@ type SlotWorkbenchStatsPanelProps = {
   currencyRates?: Record<string, number>
 }
 
-function betUsdMajors(b: any): { betUsd: number; winUsd: number } {
-  const curr = String(b?.currencyCode || 'usd').toLowerCase()
-  const winMinor = b?.isBonus && b?.stoppedBonus ? 0 : Number(b?.winAmount) || 0
-  const betMinor = Number(b?.betAmount) || 0
-  let betUsd = Number(b?.betUsdSnapshotMajor)
-  let winUsd = Number(b?.winUsdSnapshotMajor)
-  if (!Number.isFinite(betUsd)) {
-    betUsd = curr === 'usd' || curr === 'usdc' || curr === 'usdt' ? betMinor / 100 : 0
-  }
-  if (!Number.isFinite(winUsd)) {
-    winUsd = curr === 'usd' || curr === 'usdc' || curr === 'usdt' ? winMinor / 100 : 0
-  }
-  return { betUsd, winUsd }
-}
-
-function buildCumUsdMajors(bets: any[]): number[] | null {
+function buildCumUsdMajors(bets: any[], rates: Record<string, number>): number[] | null {
   if (!bets?.length) return null
   let cum = 0
   const out: number[] = []
   for (const b of bets) {
-    const { betUsd, winUsd } = betUsdMajors(b)
+    const { betUsd, winUsd } = entryUsdMajors(b, rates)
     cum += winUsd - betUsd
     out.push(Math.round(cum * 100) / 100)
   }
@@ -151,8 +138,32 @@ export function SlotWorkbenchStatsPanel({
   sessionsById,
   filterId,
   onFilterChange,
-  currencyRates = {},
+  currencyRates: currencyRatesProp,
 }: SlotWorkbenchStatsPanelProps) {
+  // Without rates every non-stablecoin spin (BTC/ETH/LTC…) was "FX not valued" and counted as 0 USD.
+  const [fetchedRates, setFetchedRates] = useState<Record<string, number>>({})
+  useEffect(() => {
+    if (currencyRatesProp && Object.keys(currencyRatesProp).length) return
+    let cancelled = false
+    const load = (force = false) => {
+      fetchCurrencyRates('', { force })
+        .then((map: Record<string, number>) => {
+          // Merge: a failed refresh returns only the USD pegs — keep the last good crypto rates.
+          if (!cancelled && map && typeof map === 'object') setFetchedRates((prev) => ({ ...prev, ...map }))
+        })
+        .catch(() => {})
+    }
+    load()
+    const timer = setInterval(() => load(true), 10 * 60 * 1000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [currencyRatesProp])
+  const currencyRates = useMemo(
+    () => (currencyRatesProp && Object.keys(currencyRatesProp).length ? currencyRatesProp : fetchedRates),
+    [currencyRatesProp, fetchedRates]
+  )
   const activeFilter = filterId === 'all' || instances.some((i) => i.id === filterId) ? filterId : 'all'
 
   const { stats, chartCum, chartDomainKey, titleSuffix, spinCount, topMultis } = useMemo(() => {
@@ -162,7 +173,7 @@ export function SlotWorkbenchStatsPanel({
       const statsOne = enrichBiggestMulti(session?.stats, bets)
       return {
         stats: statsOne,
-        chartCum: buildCumUsdMajors(bets),
+        chartCum: buildCumUsdMajors(bets, currencyRates),
         chartDomainKey: session?.sessionStartAt ?? `one:${activeFilter}`,
         titleSuffix: session?.name || instances.find((i) => i.id === activeFilter)?.label || 'Slot',
         spinCount: bets.length,
@@ -187,12 +198,13 @@ export function SlotWorkbenchStatsPanel({
     const deduped = merged
     const agg = recomputeCasinoAggregate(deduped, currencyRates)
     const statsAll = enrichBiggestMulti(
-      aggregateToStatsSnapshot(agg, { rates: currencyRates, effectiveTarget: 'usd' }),
+      // Balance raw is in the last spin's currency — value it in that currency, not as USD.
+      aggregateToStatsSnapshot(agg, { rates: currencyRates, effectiveTarget: agg.lastCurrency || 'usd' }),
       deduped
     )
     return {
       stats: statsAll,
-      chartCum: buildCumUsdMajors(deduped),
+      chartCum: buildCumUsdMajors(deduped, currencyRates),
       chartDomainKey: earliestStart ?? `all:${instances.map((i) => i.id).join(',')}`,
       titleSuffix: 'All slots',
       spinCount: deduped.length,

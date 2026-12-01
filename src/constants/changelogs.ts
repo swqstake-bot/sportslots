@@ -1,4 +1,7 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.336': [
+    '🐛 Slots-Statistik: Spins in BTC, ETH, LTC & Co. werden wieder in USD umgerechnet — Total wagered/won, Net, ROI, Balance und Netto-Chart zählen sie mit (vorher alles „FX not valued“ mit 0,00 USD)',
+  ],
   '1.0.335': [
     '🐛 Forum-Challenge: Scan bricht nach Seite 1 nicht mehr bei Cloudflare ab — das Prüf-Fenster öffnet sich auf jeder Seite und bleibt offen, bis du bestätigt hast',
     '✨ Forum-Challenge: „Fehlende Seiten erneut laden“ in der Fehler-Box, Pause zwischen den Seiten, Fortschritt „Seite x/y“',
