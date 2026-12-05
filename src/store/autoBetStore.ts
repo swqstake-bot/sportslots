@@ -82,6 +82,8 @@ export interface AutoBetSettings {
   sessionMaxInvestUsd: number;
   /** Stop when today's AutoBet stake would exceed X USD (0 = off). */
   dailyStakeLimitUsd: number;
+  /** Build and log slips without placing them (test a profile). */
+  dryRun: boolean;
 
   // Stake Shield Settings
   stakeShield: {
@@ -152,6 +154,7 @@ export const DEFAULT_SETTINGS: AutoBetSettings = {
   takeProfitUsd: 0,
   sessionMaxInvestUsd: 0,
   dailyStakeLimitUsd: 0,
+  dryRun: false,
   stakeShield: {
     enabled: false,
     legsThatCanLose: 1,

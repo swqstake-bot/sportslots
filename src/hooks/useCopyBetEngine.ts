@@ -5,6 +5,8 @@ import { fetchCurrencyRates } from '../components/Casino/api/stakeChallenges'
 import { placeSportBetWithPolicy } from '../services/sportsRuntime'
 import { useCopyBetStore, type CopyFeedRow } from '../store/copyBetStore'
 import { useUserStore } from '../store/userStore'
+import { recordPlacedBet } from '../store/betJournalStore'
+import { useProfilesStore } from '../store/profilesStore'
 import {
   currencyToUsd,
   matchCopyFilters,
@@ -176,6 +178,30 @@ export function useCopyBetEngine() {
                 )
                 if (!placed.bet) throw new Error('No bet returned')
                 placedSlips.add(key)
+                const placedId = String(placed.bet?.id || '')
+                if (placedId) {
+                  const sportSlugs = [
+                    ...new Set(
+                      parsed.outcomes
+                        .map((o) => String(o.fixture?.tournament?.category?.sport?.slug || ''))
+                        .filter(Boolean)
+                    ),
+                  ]
+                  recordPlacedBet({
+                    id: placedId,
+                    source: 'copy',
+                    createdAt: Date.now(),
+                    profile: useProfilesStore.getState().lastLoaded.copybet,
+                    sport: sportSlugs.length === 1 ? sportSlugs[0] : sportSlugs.length > 1 ? 'mixed' : undefined,
+                    legs: parsed.legs,
+                    totalOdds: Number(placed.bet?.potentialMultiplier) || parsed.odds,
+                    copiedUser: parsed.hidden ? 'Hidden' : parsed.user || undefined,
+                    currency: settings.currency,
+                    amount: Number(cryptoAmount.toFixed(8)),
+                    stakeUsd: copyUsd,
+                    result: 'pending',
+                  })
+                }
                 useCopyBetStore.getState().bumpCopied(copyUsd)
                 useCopyBetStore.getState().addLog(`Placed ${parsed.odds.toFixed(2)}× ${parsed.event.slice(0, 64)}`, 'success')
                 preview[preview.length - 1] = { ...preview[preview.length - 1], copied: true }

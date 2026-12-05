@@ -36,6 +36,12 @@ export function ProfilesPanel({ mode, onApply }: ProfilesPanelProps) {
   const [importError, setImportError] = useState('');
   const importInput = useRef<HTMLInputElement>(null);
 
+  const rememberProfile = (name: string) => {
+    const { setLastLoaded } = useProfilesStore.getState();
+    if (mode === 'autobet' || mode === 'combined') setLastLoaded('autobet', name);
+    if (mode === 'copybet' || mode === 'combined') setLastLoaded('copybet', name);
+  };
+
   const handleSave = () => {
     if (!saveName.trim()) return;
     const data: any = {};
@@ -49,6 +55,7 @@ export function ProfilesPanel({ mode, onApply }: ProfilesPanelProps) {
       data.casino = casinoPrefs;
     }
     saveProfile(saveName.trim(), data);
+    rememberProfile(saveName.trim());
     setSaveName('');
     setSaveOpen(false);
   };
@@ -56,6 +63,7 @@ export function ProfilesPanel({ mode, onApply }: ProfilesPanelProps) {
   const handleLoad = (id: string) => {
     const profile = loadProfile(id);
     if (!profile) return;
+    rememberProfile(profile.name);
     if (profile.autoBet && (mode === 'autobet' || mode === 'combined')) {
       updateAutoBetSettings(profile.autoBet);
     }

@@ -9,6 +9,7 @@ import { Queries } from './api/queries';
 import { AutoBetManager } from './components/AutoBet/AutoBetManager';
 import { CopyBetManager } from './components/AutoBet/CopyBetManager';
 import { AutoCashoutManager } from './components/ActiveBets/AutoCashoutManager';
+import { BetJournalManager } from './components/AutoBet/BetJournalManager';
 import { AutoBetView } from './components/AutoBet/AutoBetView';
 import { useUserStore, type SportBet } from './store/userStore';
 import { useUiStore } from './store/uiStore';
@@ -381,6 +382,7 @@ function App() {
       <AutoBetManager />
       <CopyBetManager />
       <AutoCashoutManager />
+      <BetJournalManager />
     </div>
   );
 }

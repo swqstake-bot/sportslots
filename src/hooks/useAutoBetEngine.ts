@@ -38,6 +38,10 @@ import {
   strategyTargetLegs,
 } from '../utils/autoBetStrategy';
 import { getFinishedSportBetsSnapshot } from '../store/finishedSportBets';
+import { recordPlacedBet } from '../store/betJournalStore';
+import { useProfilesStore } from '../store/profilesStore';
+import { checkSportsSchema } from '../services/sportsSchemaCheck';
+import type { BetJournalEntry } from '../utils/betJournal';
 
 // Helper to generate UUID for bets
 const generateUUID = () => {
@@ -188,6 +192,8 @@ export function useAutoBetEngine() {
   const outcomeCountsRef = useRef<Map<string, number>>(new Map());
   /** Bet ids placed this session (for stop-loss / take-profit). */
   const sessionBetIdsRef = useRef<Set<string>>(new Set());
+  /** Sports GraphQL schema checked once per run. */
+  const schemaCheckedRef = useRef(false);
 
   // Reset count when starting
   useEffect(() => {
@@ -198,6 +204,7 @@ export function useAutoBetEngine() {
       sessionSignaturesRef.current = exposure.signatures;
       outcomeCountsRef.current = exposure.outcomeCounts;
       sessionBetIdsRef.current = new Set();
+      schemaCheckedRef.current = false;
     }
   }, [isRunning]);
 
@@ -242,7 +249,7 @@ export function useAutoBetEngine() {
     updateHeartbeat();
     const kickoffBounds = getKickoffWindowBounds(settings);
 
-    if (placedBetsCount.current >= settings.numberOfBets && !settings.fillUp) {
+    if (placedBetsCount.current >= settings.numberOfBets && (!settings.fillUp || settings.dryRun)) {
       addLog(`Target number of bets reached (${settings.numberOfBets}). Stopping.`, 'success');
       stop();
       processingRef.current = false;
@@ -251,6 +258,26 @@ export function useAutoBetEngine() {
     }
 
     try {
+      // 00. Once per run: check that Stake still accepts our sports queries.
+      if (!schemaCheckedRef.current) {
+        schemaCheckedRef.current = true;
+        const schema = await checkSportsSchema(currentUser.name);
+        if (schema.problems.length > 0) {
+          for (const p of schema.problems) addLog(`Stake API changed: ${p}`, 'error');
+          addLog('AutoBet stopped: the app needs an update for this Stake change (see errors above).', 'error');
+          stop();
+          return;
+        }
+        if (schema.warnings.length > 0) {
+          addLog(`API check skipped some queries (${schema.warnings.length}): ${schema.warnings[0].slice(0, 160)}`, 'warning');
+        } else {
+          addLog('Stake API check OK.', 'info');
+        }
+      }
+      if (settings.dryRun) {
+        addLog('DRY RUN: slips are built and logged but NOT placed.', 'warning');
+      }
+
       // 0. Fetch Currency Rates (for USD conversion) with retry
       let ratesMap: Record<string, number> = {};
       let fxFetchSuccess = false;
@@ -791,8 +818,10 @@ export function useAutoBetEngine() {
       // Fill-up: place until API account cap; otherwise cap by numberOfBets.
       while (useAutoBetStore.getState().isRunning) {
         const currentSettings = useAutoBetStore.getState().settings;
-        const maxBets = currentSettings.fillUp ? ACTIVE_SPORT_BETS_MAX_TOTAL : currentSettings.numberOfBets;
-        if (!currentSettings.fillUp && placedBetsCount.current >= maxBets) break;
+        const isDryRun = !!currentSettings.dryRun;
+        const fillUpActive = currentSettings.fillUp && !isDryRun;
+        const maxBets = fillUpActive ? ACTIVE_SPORT_BETS_MAX_TOTAL : currentSettings.numberOfBets;
+        if (!fillUpActive && placedBetsCount.current >= maxBets) break;
         
         // Recalculate crypto amount based on current settings (if user changed amount or currency)
         let loopExchangeRate = 1;
@@ -1019,6 +1048,42 @@ export function useAutoBetEngine() {
             }
         }
 
+        if (isDryRun) {
+            placedBetsCount.current += 1;
+            localAvailableBalance -= loopCryptoAmount;
+            consecutiveFailures = 0;
+            useAutoBetStore.getState().bumpPlaced(Number(currentSettings.amount) || 0);
+            placedSlipSignatures.add(slipSignature(outcomeIds));
+            addToExposure(outcomeCounts, outcomeIds.map(String));
+            const legsText = selections
+              .map((s) => `${String(s.fixtureName || '').slice(0, 40)}: ${s.outcomeName} @ ${Number(s.odds).toFixed(2)}`)
+              .join(' | ');
+            addLog(
+              `DRY RUN #${placedBetsCount.current}/${maxBets}: ${selections.length} legs, odds ${(stakeShieldEnabled && stakeShieldOfferOdds ? stakeShieldOfferOdds : totalOdds).toFixed(2)}${stakeShieldEnabled ? ' (shield)' : ''} — ${legsText}`,
+              'success'
+            );
+            await new Promise((r) => setTimeout(r, 150));
+            continue;
+        }
+
+        const journalBase: Omit<BetJournalEntry, 'id' | 'totalOdds' | 'shield'> = {
+            source: 'autobet',
+            createdAt: Date.now(),
+            profile: useProfilesStore.getState().lastLoaded.autobet,
+            strategy: currentSettings.strategy,
+            sport: (() => {
+              const slugs = [...new Set(selections.map((s) => String(s.sportSlug || '')).filter(Boolean))];
+              return slugs.length === 1 ? slugs[0] : slugs.length > 1 ? 'mixed' : undefined;
+            })(),
+            gameType: currentSettings.gameType,
+            legs: selections.length,
+            live: selections.some((s) => !!s.isLive),
+            currency: currentSettings.currency,
+            amount: loopCryptoAmount,
+            stakeUsd: Number(currentSettings.amount) || 0,
+            result: 'pending',
+        };
+
         try {
             const betVariables: any = {
                 amount: loopCryptoAmount,
@@ -1069,7 +1134,15 @@ export function useAutoBetEngine() {
                 consecutiveFailures = 0; // Reset failure count
                 useAutoBetStore.getState().bumpPlaced(Number(currentSettings.amount) || 0);
                 addDailyStakeUsd(Number(currentSettings.amount) || 0);
-                if (betId) sessionBetIdsRef.current.add(String(betId));
+                if (betId) {
+                    sessionBetIdsRef.current.add(String(betId));
+                    recordPlacedBet({
+                        ...journalBase,
+                        id: String(betId),
+                        totalOdds: stakeShieldEnabled && stakeShieldOfferOdds ? stakeShieldOfferOdds : totalOdds,
+                        shield: stakeShieldEnabled,
+                    });
+                }
                 addLog(`Bet #${placedBetsCount.current}/${maxBets} placed successfully — ID: ${betId}`, 'success');
                 placedSlipSignatures.add(slipSignature(outcomeIds));
                 addToExposure(outcomeCounts, outcomeIds.map(String));
@@ -1147,7 +1220,15 @@ export function useAutoBetEngine() {
                                 localAvailableBalance -= loopCryptoAmount;
                                 useAutoBetStore.getState().bumpPlaced(Number(currentSettings.amount) || 0);
                                 addDailyStakeUsd(Number(currentSettings.amount) || 0);
-                                if (coverId) sessionBetIdsRef.current.add(String(coverId));
+                                if (coverId) {
+                                    sessionBetIdsRef.current.add(String(coverId));
+                                    recordPlacedBet({
+                                        ...journalBase,
+                                        id: String(coverId),
+                                        totalOdds: coverShieldOfferOdds || totalOdds,
+                                        shield: true,
+                                    });
+                                }
                                 addLog(
                                   `Bet #${placedBetsCount.current}/${maxBets} placed successfully (Cover Shield) — ID: ${coverId}`,
                                   'success'
@@ -1207,7 +1288,7 @@ export function useAutoBetEngine() {
       }
       
       // If we finished the loop because we reached the target
-      if (placedBetsCount.current >= settings.numberOfBets && !settings.fillUp) {
+      if (placedBetsCount.current >= settings.numberOfBets && (!settings.fillUp || settings.dryRun)) {
           addLog(`Target number of bets reached (${settings.numberOfBets}). Stopping.`, 'success');
           stop();
           return; // Stop the cycle

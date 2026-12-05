@@ -19,8 +19,13 @@ export interface BotProfile {
   casino?: Partial<CasinoProfile>;
 }
 
+export type ProfileSlot = 'autobet' | 'copybet';
+
 interface ProfilesState {
   profiles: BotProfile[];
+  /** Name of the profile last loaded/saved per panel (tags placed bets for the Results tab). */
+  lastLoaded: Partial<Record<ProfileSlot, string>>;
+  setLastLoaded: (slot: ProfileSlot, name: string) => void;
   saveProfile: (name: string, data: { autoBet?: Partial<AutoBetSettings>; copyBet?: Partial<CopyBetSettings>; casino?: Partial<CasinoProfile> }) => void;
   loadProfile: (id: string) => BotProfile | undefined;
   deleteProfile: (id: string) => void;
@@ -32,6 +37,8 @@ export const useProfilesStore = create<ProfilesState>()(
   persist(
     (set, get) => ({
       profiles: [],
+      lastLoaded: {},
+      setLastLoaded: (slot, name) => set((state) => ({ lastLoaded: { ...state.lastLoaded, [slot]: name } })),
 
       saveProfile: (name, data) => {
         const id = `profile_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;

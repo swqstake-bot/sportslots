@@ -1,4 +1,10 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.341': [
+    '✨ Neuer Tab „Results“ im AutoBet: zeigt Einsatz, Netto, ROI und Trefferquote deiner Wetten, aufgeteilt nach Strategie, Profil, Sport, Anzahl Legs, Quotenbereich, Shield, Live/Pre-Match, Quelle und Wochentag. Filter für AutoBet/Copy/alle und 7/30/90 Tage',
+    '✨ Jede Wette von AutoBet und Copy wird jetzt mit Quelle, Profil, Strategie, Sport, Legs und Quote gespeichert, das Ergebnis (gewonnen, verloren, Cashout, void) wird automatisch nachgetragen. Auch andere abgeschlossene Wetten landen mit Ergebnis im Archiv (vorher nur gewonnene)',
+    '✨ AutoBet prüft beim Start, ob die Stake-Abfragen noch funktionieren. Hat Stake etwas geändert, stoppt AutoBet sofort mit einer klaren Meldung statt mitten im Lauf abzubrechen',
+    '✨ AutoBet „Dry run“: macht alles wie echt (Scan, Strategie, Limits), setzt aber nichts. Im Log steht, welche Scheine gesetzt worden wären',
+  ],
   '1.0.340': [
     '🐛 AutoBet: Scan kommender Spiele (z. B. UFC) läuft wieder — Stake hat auch die UFC-„Front Row Seat“-Felder entfernt; alle Sport-Abfragen wurden gegen Stake geprüft, weitere entfernte Felder gibt es aktuell nicht',
   ],

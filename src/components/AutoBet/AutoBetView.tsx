@@ -17,6 +17,7 @@ import {
 } from '../../utils/marketKeywordFilter';
 import { ACTIVE_SPORT_BETS_MAX_TOTAL } from '../../constants/sportsBetLimits';
 import { AUTO_BET_UI_STRATEGIES, STRATEGY_DESCRIPTIONS, type AutoBetUiStrategy } from '../../utils/autoBetStrategy';
+import { ResultsPanel } from './ResultsPanel';
 import './autobet.css';
 
 const STRATEGIES: AutoBetStrategy[] = [...AUTO_BET_UI_STRATEGIES];
@@ -61,7 +62,7 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
   const sportsCenterTab = useUiStore((s) => s.sportsCenterTab);
   const setSportsCenterTab = useUiStore((s) => s.setSportsCenterTab);
   const activeBetsPreviewBetId = useUiStore((s) => s.activeBetsPreviewBetId);
-  const [localTab, setLocalTab] = useState<'settings' | 'logs' | 'bets' | 'copy'>('settings');
+  const [localTab, setLocalTab] = useState<'settings' | 'logs' | 'bets' | 'copy' | 'results'>('settings');
   const copyRunning = useCopyBetStore((s) => s.isRunning);
   const copyLogs = useCopyBetStore((s) => s.logs);
   const startCopyFeed = useCopyBetStore((s) => s.start);
@@ -157,6 +158,8 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
       ? 'Review active bet slips or open Finished to find settled bets and saved wins.'
       : activeTab === 'logs'
         ? 'Follow AutoBet and Copy events in one place.'
+        : activeTab === 'results'
+          ? 'See which strategies, profiles and settings make money.'
         : 'Choose events, set your stake and review the current configuration.';
 
   const copyStartButton = (
@@ -349,10 +352,14 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
             </label>
           </div>
           <p className="sports-inline-note">Empty = off. Stop-loss and take-profit count settled bets of the running session; open bets count as 0. The same combination is never placed twice, also not if it is already open.</p>
+          {settings.dryRun && <p className="sports-inline-note">Dry run is on: AutoBet builds slips and writes them to Activity, but places nothing. Fill-up is ignored; it stops at the bet target.</p>}
           {settings.fillUp && <p className="sports-inline-note">Fill-up is enabled: the bet target does not stop this mode. AutoBet fills to the active-bet limit and checks again later.</p>}
           <div className="copy-feed-chips">
             <Chip on={!!settings.ignoreLiveGames} onClick={() => updateSettings({ ignoreLiveGames: !settings.ignoreLiveGames })}>
               Ignore live
+            </Chip>
+            <Chip on={!!settings.dryRun} onClick={() => updateSettings({ dryRun: !settings.dryRun })}>
+              Dry run (don't place)
             </Chip>
             <Chip
               on={!!settings.onlyToday}
@@ -557,7 +564,7 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
           <div><dt>Odds changes</dt><dd>{settings.oddsChange === 'none' ? 'Reject if moved' : 'Accept any'}</dd></div>
           <div><dt>Run mode</dt><dd>{settings.fillUp ? `Fill up to ${ACTIVE_SPORT_BETS_MAX_TOTAL} active bets` : `${settings.numberOfBets} bets`}</dd></div>
         </dl>
-        {(hasTournamentScope(settings) || hasRiskLimits || settings.onlyToday || settings.maxKickoffDate || settings.eventFilter || hasMarketFilters || settings.stakeShield?.enabled || settings.coverWithShield || settings.ignoreLiveGames) && (
+        {(hasTournamentScope(settings) || hasRiskLimits || settings.dryRun || settings.onlyToday || settings.maxKickoffDate || settings.eventFilter || hasMarketFilters || settings.stakeShield?.enabled || settings.coverWithShield || settings.ignoreLiveGames) && (
           <div className="sports-summary-filters">
             <h4>Additional rules</h4>
             {hasTournamentScope(settings) && <span>Fixed tournament{settings.fillUpEventMaxLegs ? ' · fill legs per event' : ''}</span>}
@@ -566,6 +573,7 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
             {settings.eventFilter && !hasTournamentScope(settings) && <span>Event keyword filter</span>}
             {hasMarketFilters && <span>Player prop filters</span>}
             {settings.stakeShield?.enabled && <span>Stake Shield{settings.stakeShield.strictMode ? ' · strict' : ''} · {settings.stakeShield.legsThatCanLose || 1} protected leg(s)</span>}
+            {settings.dryRun && <span>Dry run: nothing is placed</span>}
             {settings.coverWithShield && <span>Additional shield bet</span>}
             {settings.stopLossUsd > 0 && <span>Stop-loss −{formatConfigNumber(settings.stopLossUsd)} USD</span>}
             {settings.takeProfitUsd > 0 && <span>Take-profit +{formatConfigNumber(settings.takeProfitUsd)} USD</span>}
@@ -594,7 +602,7 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
       {isWide && (
         <div className="autobet-wide-header">
           <div className="autobet-wide-header-main">
-            <div className="sports-heading-copy"><h2 className="autobet-wide-title">{activeTab === 'copy' ? 'Copy' : activeTab === 'bets' ? 'Bet slips' : activeTab === 'logs' ? 'Activity' : 'AutoBet'}</h2><p>{taskDescription}</p></div>
+            <div className="sports-heading-copy"><h2 className="autobet-wide-title">{activeTab === 'copy' ? 'Copy' : activeTab === 'bets' ? 'Bet slips' : activeTab === 'logs' ? 'Activity' : activeTab === 'results' ? 'Results' : 'AutoBet'}</h2><p>{taskDescription}</p></div>
             <span className={`autobet-status-pill ${(activeTab === 'copy' ? copyRunning : isRunning) ? 'is-running' : ''}`.trim()}>
               <span className="autobet-status-dot" />
               {activeTab === 'copy' ? 'Copy' : 'AutoBet'} · {(activeTab === 'copy' ? copyRunning : isRunning) ? 'Running' : 'Stopped'}
@@ -653,6 +661,14 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
         >
           Activity <span className="autobet-tab-count">{logCount}</span>
         </button>
+        <button
+          className={`autobet-tab-btn ${activeTab === 'results' ? 'is-active' : 'hover:opacity-90'}`}
+          onClick={() => setActiveTab('results')}
+          type="button"
+          aria-current={activeTab === 'results' ? 'page' : undefined}
+        >
+          Results
+        </button>
       </nav>
 
       <div className={`autobet-content scrollbar-thin ${activeTab === 'bets' ? 'autobet-content--bets' : ''} ${activeTab === 'logs' ? 'autobet-content--logs' : ''} ${activeTab === 'copy' || activeTab === 'settings' ? 'autobet-content--copy' : ''}`.trim()} style={{ scrollbarColor: 'var(--app-border) transparent' }}>
@@ -660,6 +676,8 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
             <CopyBetPanel sports={sports} onSportChange={setSharedSport} />
           ) : activeTab === 'settings' ? (
             settingsPane
+          ) : activeTab === 'results' ? (
+            <ResultsPanel />
           ) : activeTab === 'logs' ? (
              <div className="autobet-log-shell">
                  <div className="autobet-log-header">

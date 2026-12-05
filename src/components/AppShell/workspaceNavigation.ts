@@ -3,7 +3,7 @@ import type { AppView, CasinoMode } from '../../store/uiStore'
 export interface WorkspaceDestination {
   view: AppView
   casinoMode?: CasinoMode
-  sportsTab?: 'settings' | 'copy' | 'bets' | 'logs'
+  sportsTab?: 'settings' | 'copy' | 'bets' | 'logs' | 'results'
   hubTab?: 'casino' | 'autorun' | 'archive'
   promotionsTab?: 'casino' | 'forum' | 'telegram'
   slotInstanceId?: string
