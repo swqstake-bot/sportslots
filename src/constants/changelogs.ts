@@ -1,4 +1,7 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.338': [
+    '🐛 AutoBet: Scan kommender Spiele (z. B. UFC) funktioniert wieder — Stake hat das Feld „liveWidgetUrl“ entfernt, deshalb brach jede Fixture-Abfrage mit einem Fehler ab',
+  ],
   '1.0.337': [
     '🐛 Wechselkurse laden wieder: Stake hat die Kurs-Abfrage geändert, deshalb kamen gar keine Kurse mehr an — BTC, ETH, LTC, EUR & Co. werden jetzt überall wieder in USD umgerechnet (Slots-Statistik, Netto-Chart, Wallet, Challenges, Logger)',
     '🐛 Slots-Statistik: Balance wird wieder angezeigt — bei „All“ die Balance des zuletzt gespielten Slots',

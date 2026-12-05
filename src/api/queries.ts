@@ -214,8 +214,6 @@ const FixturePreview = `fragment FixturePreview on SportFixture {
   provider
   marketCount(status: [active, suspended])
   extId
-  liveWidgetUrl
-  widgetUrl
   data {
     __typename
     ...SportFixtureDataMatch
