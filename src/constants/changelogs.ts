@@ -1,4 +1,7 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.340': [
+    '🐛 AutoBet: Scan kommender Spiele (z. B. UFC) läuft wieder — Stake hat auch die UFC-„Front Row Seat“-Felder entfernt; alle Sport-Abfragen wurden gegen Stake geprüft, weitere entfernte Felder gibt es aktuell nicht',
+  ],
   '1.0.339': [
     '✨ AutoBet-Strategien wirken jetzt wirklich: Favorites/Conservative nehmen die kürzesten Quoten, Underdogs/Aggressive die längsten, Balanced die Mitte deines Quotenbereichs, ValueHunter die Märkte mit der geringsten Buchmacher-Marge (vorher liefen alle außer RandomOdds gleich). Unter der Auswahl steht, was die Strategie macht',
     '✨ AutoBet-Limits: Stop-Loss und Take-Profit (Ergebnis der Session), maximaler Einsatz pro Session und pro Tag, maximale Scheine pro Outcome',

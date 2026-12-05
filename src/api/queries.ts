@@ -63,17 +63,6 @@ const FixtureOptionsSameGameMultiButton_SportFixture = `fragment FixtureOptionsS
   }
 }`;
 
-const UfcFrontRowSeat = `fragment UfcFrontRowSeat on SportFixture {
-  frontRowSeatFight {
-    fightId
-  }
-  tournament {
-    frontRowSeatEvent {
-      identifier
-    }
-  }
-}`;
-
 const SportFixtureEventStatus = `fragment SportFixtureEventStatus on SportFixtureEventStatusData {
   __typename
   homeScore
@@ -315,34 +304,6 @@ ${SportFixtureDataMatch}`;
 // --- Queries ---
 
 export const Queries = {
-  AllPublicSportBets: `query BetsBoard_AllSportBets($limit: Int!) {
-    allSportBets(limit: $limit) {
-      id
-      iid
-      createdAt
-      updatedAt
-      potentialMultiplier
-      amount
-      currency
-      user {
-        username
-        isHidden
-      }
-      outcomes {
-        id
-        odds
-        fixture {
-          abbreviation
-          name
-          id
-          sport {
-            slug
-          }
-        }
-      }
-    }
-  }`,
-
   CurrencyConfiguration: `query CurrencyConversionRate {
     info {
       currencies {
@@ -471,7 +432,6 @@ export const Queries = {
       slug
       fixtureList(type: $type, limit: $limit) {
         ...FixturePreview
-        ...UfcFrontRowSeat
         groups(groups: [$group], status: [active, suspended, deactivated]) {
           ...SportGroupTemplates
         }
@@ -479,7 +439,6 @@ export const Queries = {
     }
   }
   ${FixturePreview}
-  ${UfcFrontRowSeat}
   ${SportGroupTemplates}`,
 
   SportIndex: `query SportIndex($sport: String!, $group: String!, $type: SportSearchEnum = popular, $limit: Int = 10) {
@@ -504,7 +463,6 @@ export const Queries = {
         fixtureCount(type: $type)
         fixtureList(type: $type, limit: $limit) {
           ...FixturePreview
-          ...UfcFrontRowSeat
           groups(groups: [$group], status: [active, suspended, deactivated]) {
             ...SportGroupTemplates
           }
@@ -523,7 +481,6 @@ export const Queries = {
         }
         fixtureList(type: $type, limit: $limit) {
           ...FixturePreview
-          ...UfcFrontRowSeat
           groups(groups: [$group], status: [active, suspended, deactivated]) {
             ...SportGroupTemplates
           }
@@ -551,7 +508,6 @@ export const Queries = {
     }
   }
   ${FixturePreview}
-  ${UfcFrontRowSeat}
   ${SportGroupTemplates}`,
 
   FetchActiveSportBets: `query FetchActiveSportBets($limit: Int!, $offset: Int!, $name: String) {
