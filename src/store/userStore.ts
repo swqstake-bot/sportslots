@@ -28,6 +28,8 @@ export interface SportBetOutcome {
   };
   fixture: {
     id: string;
+    /** Fixture slug (for loading its markets), missing on bets loaded before 1.0.342. */
+    slug?: string;
     name: string;
     status: string;
     eventStatus?: {

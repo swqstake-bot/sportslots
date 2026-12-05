@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { SportBet } from '../../store/userStore';
+import { useFairValueStore } from '../../services/fairValueService';
 import {
   getCashoutValue,
   getEffectiveOdds,
@@ -50,6 +51,7 @@ export function BetListCard({
   onToggleSelect,
 }: BetListCardProps) {
   const [isCashingOut, setIsCashingOut] = useState(false);
+  const fairPct = useFairValueStore((s) => s.byBet[bet.id]?.pctOfFair ?? null);
   const outcomes = bet.outcomes ?? [];
   const firstFixture = outcomes[0]?.fixture?.name ?? 'Bet';
   const firstPick = outcomes[0]?.outcome?.name;
@@ -163,6 +165,11 @@ export function BetListCard({
           <span className={`bet-list-stat-value ${cashoutDisplay ? 'bet-list-stat-value--accent' : ''}`.trim()}>
             {cashoutDisplay ?? '–'}
           </span>
+          {isActiveBet && fairPct != null && (
+            <span className="bet-list-fair" title="Cashout offer as share of the fair value (last check)">
+              {fairPct.toFixed(0)}% fair
+            </span>
+          )}
         </div>
 
         <div className="bet-list-actions">

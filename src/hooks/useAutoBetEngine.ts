@@ -41,7 +41,10 @@ import { getFinishedSportBetsSnapshot } from '../store/finishedSportBets';
 import { recordPlacedBet } from '../store/betJournalStore';
 import { useProfilesStore } from '../store/profilesStore';
 import { checkSportsSchema } from '../services/sportsSchemaCheck';
-import type { BetJournalEntry } from '../utils/betJournal';
+import { filterEntries, type BetJournalEntry } from '../utils/betJournal';
+import { useBetJournalStore } from '../store/betJournalStore';
+import { calibrationFor, calibrationRows, type CalibrationRow } from '../utils/calibration';
+import { minimumStakeUsd, sizeStakeUsd } from '../utils/stakeSizing';
 
 // Helper to generate UUID for bets
 const generateUUID = () => {
@@ -815,6 +818,9 @@ export function useAutoBetEngine() {
       const placedSlipSignatures = sessionSignaturesRef.current;
       const outcomeCounts = outcomeCountsRef.current;
 
+      /** Calibration of own AutoBet results (built once per scan, only for Kelly staking). */
+      let calibrationCache: CalibrationRow[] | null = null;
+
       // Fill-up: place until API account cap; otherwise cap by numberOfBets.
       while (useAutoBetStore.getState().isRunning) {
         const currentSettings = useAutoBetStore.getState().settings;
@@ -837,7 +843,9 @@ export function useAutoBetEngine() {
             }
         }
         
-        const loopCryptoAmount = parseFloat((currentSettings.amount / loopExchangeRate).toFixed(8));
+        // Smallest stake this mode can use (fixed amount, or the minimum for % / Kelly); the real stake is sized per slip below.
+        const minStakeUsd = minimumStakeUsd(currentSettings);
+        const minCryptoAmount = parseFloat((minStakeUsd / loopExchangeRate).toFixed(8));
 
         // Safety break if we've tried too many times in one scan without success
         if (consecutiveFailures >= 10) {
@@ -846,8 +854,8 @@ export function useAutoBetEngine() {
         }
 
         // Check Balance
-        if (localAvailableBalance < loopCryptoAmount) {
-            addLog(`Insufficient balance for next bet: ${localAvailableBalance.toFixed(8)} < ${loopCryptoAmount} (${currentSettings.amount} USD)`, 'error');
+        if (localAvailableBalance < minCryptoAmount) {
+            addLog(`Insufficient balance for next bet: ${localAvailableBalance.toFixed(8)} < ${minCryptoAmount} (${minStakeUsd} USD)`, 'error');
             stop();
             return;
         }
@@ -857,7 +865,7 @@ export function useAutoBetEngine() {
             sessionNetUsd: 0,
             sessionInvestedUsd: useAutoBetStore.getState().investedUsd,
             dailyStakedUsd: readDailyStakeUsd(),
-            nextStakeUsd: Number(currentSettings.amount) || 0,
+            nextStakeUsd: minStakeUsd,
         });
         if (stakeLimitReason) {
             addLog(`${stakeLimitReason} Stopping AutoBet.`, 'warning');
@@ -1048,11 +1056,54 @@ export function useAutoBetEngine() {
             }
         }
 
+        // Stake per slip (N7): fixed, % of balance, or fractional Kelly from own results
+        const slipOddsForStake = stakeShieldEnabled && stakeShieldOfferOdds ? stakeShieldOfferOdds : totalOdds;
+        if (currentSettings.stakeMode === 'kelly' && calibrationCache == null) {
+            calibrationCache = calibrationRows(
+              filterEntries(Object.values(useBetJournalStore.getState().entries), {
+                source: 'autobet',
+                sinceMs: Date.now() - 90 * 86_400_000,
+              })
+            );
+        }
+        const sizing = sizeStakeUsd(currentSettings, {
+            slipOdds: slipOddsForStake,
+            balanceUsd: localAvailableBalance * loopExchangeRate,
+            calibration: currentSettings.stakeMode === 'kelly' ? calibrationFor(calibrationCache ?? [], slipOddsForStake) : null,
+        });
+        const slipStakeUsd = sizing.stakeUsd;
+        if (!(slipStakeUsd > 0)) {
+            addLog(`Skipping slip: ${sizing.note || 'stake is 0'}.`, 'warning');
+            useAutoBetStore.getState().bumpSkipped(1);
+            consecutiveFailures++;
+            continue;
+        }
+        const loopCryptoAmount = parseFloat((slipStakeUsd / loopExchangeRate).toFixed(8));
+        if (sizing.note) addLog(`Stake $${slipStakeUsd.toFixed(2)} (${sizing.note})`, 'info');
+        if (slipStakeUsd !== minStakeUsd) {
+            if (localAvailableBalance < loopCryptoAmount) {
+                addLog(`Insufficient balance for this slip: ${localAvailableBalance.toFixed(8)} < ${loopCryptoAmount} (${slipStakeUsd} USD)`, 'error');
+                stop();
+                return;
+            }
+            const sizedLimitReason = riskLimitStopReason(currentSettings, {
+                sessionNetUsd: 0,
+                sessionInvestedUsd: useAutoBetStore.getState().investedUsd,
+                dailyStakedUsd: readDailyStakeUsd(),
+                nextStakeUsd: slipStakeUsd,
+            });
+            if (sizedLimitReason) {
+                addLog(`${sizedLimitReason} Stopping AutoBet.`, 'warning');
+                stop();
+                return;
+            }
+        }
+
         if (isDryRun) {
             placedBetsCount.current += 1;
             localAvailableBalance -= loopCryptoAmount;
             consecutiveFailures = 0;
-            useAutoBetStore.getState().bumpPlaced(Number(currentSettings.amount) || 0);
+            useAutoBetStore.getState().bumpPlaced(slipStakeUsd);
             placedSlipSignatures.add(slipSignature(outcomeIds));
             addToExposure(outcomeCounts, outcomeIds.map(String));
             const legsText = selections
@@ -1080,7 +1131,7 @@ export function useAutoBetEngine() {
             live: selections.some((s) => !!s.isLive),
             currency: currentSettings.currency,
             amount: loopCryptoAmount,
-            stakeUsd: Number(currentSettings.amount) || 0,
+            stakeUsd: slipStakeUsd,
             result: 'pending',
         };
 
@@ -1132,8 +1183,8 @@ export function useAutoBetEngine() {
                 placedBetsCount.current += 1;
                 localAvailableBalance -= loopCryptoAmount; // Deduct locally
                 consecutiveFailures = 0; // Reset failure count
-                useAutoBetStore.getState().bumpPlaced(Number(currentSettings.amount) || 0);
-                addDailyStakeUsd(Number(currentSettings.amount) || 0);
+                useAutoBetStore.getState().bumpPlaced(slipStakeUsd);
+                addDailyStakeUsd(slipStakeUsd);
                 if (betId) {
                     sessionBetIdsRef.current.add(String(betId));
                     recordPlacedBet({
@@ -1153,7 +1204,7 @@ export function useAutoBetEngine() {
                         sessionNetUsd: 0,
                         sessionInvestedUsd: useAutoBetStore.getState().investedUsd,
                         dailyStakedUsd: readDailyStakeUsd(),
-                        nextStakeUsd: Number(currentSettings.amount) || 0,
+                        nextStakeUsd: slipStakeUsd,
                       })
                     : null;
                 if (coverLimitReason) {
@@ -1218,8 +1269,8 @@ export function useAutoBetEngine() {
                                 addActiveBet(coverBetToAdd);
                                 placedBetsCount.current += 1;
                                 localAvailableBalance -= loopCryptoAmount;
-                                useAutoBetStore.getState().bumpPlaced(Number(currentSettings.amount) || 0);
-                                addDailyStakeUsd(Number(currentSettings.amount) || 0);
+                                useAutoBetStore.getState().bumpPlaced(slipStakeUsd);
+                                addDailyStakeUsd(slipStakeUsd);
                                 if (coverId) {
                                     sessionBetIdsRef.current.add(String(coverId));
                                     recordPlacedBet({

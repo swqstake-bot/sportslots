@@ -21,6 +21,7 @@ const DEFAULTS: AutoCashoutRule & { enabled: boolean; intervalSec: number } = {
   targetUsd: 500,
   targetMultiple: 3,
   maxOpenLegs: 0,
+  minFairPct: 0,
   intervalSec: 60,
 };
 
@@ -44,6 +45,7 @@ export const useAutoCashoutStore = create<AutoCashoutState>()(
         targetUsd: s.targetUsd,
         targetMultiple: s.targetMultiple,
         maxOpenLegs: s.maxOpenLegs,
+        minFairPct: s.minFairPct,
         intervalSec: s.intervalSec,
       }),
     }

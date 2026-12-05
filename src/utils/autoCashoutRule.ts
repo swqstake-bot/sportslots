@@ -13,6 +13,8 @@ export interface AutoCashoutRule {
   targetMultiple: number;
   /** Only bets with at most this many unsettled legs (0 = any). */
   maxOpenLegs: number;
+  /** Only cash out when the offer is at least this % of the fair (no-margin) value (0 = off). */
+  minFairPct: number;
 }
 
 export interface CashoutBetView {
@@ -48,9 +50,20 @@ export function shouldAutoCashout(bet: CashoutBetView & { cashoutValue: number }
   return bet.usdRate != null && bet.cashoutValue * bet.usdRate >= rule.targetUsd;
 }
 
+/**
+ * Fair-value filter: with `minFairPct` set, a cashout only goes through when the offer is at least
+ * that share of the fair value. An unknown fair value blocks the cashout (cannot be checked).
+ */
+export function meetsFairFilter(pctOfFair: number | null, rule: Pick<AutoCashoutRule, 'minFairPct'>): boolean {
+  const min = Number(rule.minFairPct) || 0;
+  if (min <= 0) return true;
+  return pctOfFair != null && pctOfFair >= min;
+}
+
 /** Short German-free label used in the UI and toasts. */
 export function describeRule(rule: AutoCashoutRule): string {
   const target = rule.mode === 'multiple' ? `≥ ${rule.targetMultiple}× stake` : `≥ $${rule.targetUsd}`;
   const legs = rule.maxOpenLegs > 0 ? `, ≤ ${rule.maxOpenLegs} open leg${rule.maxOpenLegs === 1 ? '' : 's'}` : '';
-  return `${target}${legs}`;
+  const fair = Number(rule.minFairPct) > 0 ? `, offer ≥ ${rule.minFairPct}% of fair` : '';
+  return `${target}${legs}${fair}`;
 }

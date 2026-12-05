@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { SportBet, SportBetOutcome } from '../../store/userStore';
 import {
   getCashoutValue,
@@ -13,6 +13,7 @@ import { toUsd } from '../Logger/loggerUtils';
 import { marketKeywordHaystack, normalizeMatchText } from '../../utils/marketKeywordFilter';
 import { formatSportBetShareIdForCopy } from '../../utils/stakeSportsUrl';
 import { MatchTracker } from './MatchTracker';
+import { computeBetFairValue, type BetFairValue } from '../../services/fairValueService';
 
 function getLegStatus(outcome: SportBetOutcome): 'won' | 'lost' | 'open' {
   const s = (outcome?.status ?? '').toLowerCase();
@@ -67,6 +68,21 @@ export function BetPreviewPanel({
   const canShowCashoutUi =
     (bet.active || statusLower === 'active' || statusLower === 'confirmed' || statusLower === 'pending' || statusLower === 'open')
     && !bet.cashoutDisabled && cashoutVal > 0 && cashoutMult > 0;
+
+  const [fairState, setFairState] = useState<BetFairValue | null>(null);
+  useEffect(() => {
+    if (!canShowCashoutUi) return;
+    let alive = true;
+    computeBetFairValue(bet, cashoutVal)
+      .then((v) => {
+        if (alive) setFairState(v);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [bet, canShowCashoutUi, cashoutVal]);
+  const fair = canShowCashoutUi && fairState?.betId === bet.id ? fairState : null;
 
   const outcomes = bet.outcomes ?? [];
   const searchWords = normalizeMatchText(matchSearch).match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -202,6 +218,18 @@ export function BetPreviewPanel({
           )}
         </div>
       )}
+      {canShowCashoutUi && (
+        <p
+          className="bet-preview-fair"
+          title="Fair value = payout × win chance of the open legs with the bookmaker margin removed (from current odds)."
+        >
+          {!fair
+            ? 'Checking fair value…'
+            : fair.fairValue == null
+              ? 'Fair value unavailable (current odds of an open leg could not be loaded).'
+              : `Fair value ${formatUsd(fair.fairValue, bet.currency)} · offer ${fair.pctOfFair == null ? '—' : `${fair.pctOfFair.toFixed(0)}%`} of fair${fair.estimated ? ' (estimated margin)' : ''}`}
+        </p>
+      )}
 
       <div className="bet-preview-legs-head">
         <span>Selections</span>
@@ -216,6 +244,7 @@ export function BetPreviewPanel({
         )}
         {visibleOutcomes.map((o, i) => {
           const legStatus = getLegStatus(o);
+          const legProb = fair && legStatus === 'open' ? fair.legProbabilities[outcomes.indexOf(o)] : null;
           return (
             <div key={o?.id ?? i} className={`bet-preview-leg-row bet-preview-leg-row--${legStatus}`}>
               <span className={`bet-preview-leg-dot bet-preview-leg-dot--${legStatus}`} aria-hidden />
@@ -225,6 +254,11 @@ export function BetPreviewPanel({
                     {o?.outcome?.name ?? '–'}
                   </span>
                   <span className="bet-preview-leg-odds">
+                    {legProb != null ? (
+                      <span className="bet-preview-leg-fair" title="Win chance now, bookmaker margin removed">
+                        {(legProb * 100).toFixed(0)}% ·{' '}
+                      </span>
+                    ) : null}
                     {(o?.odds ?? o?.outcome?.odds ?? 0).toFixed(2)}x
                   </span>
                 </div>

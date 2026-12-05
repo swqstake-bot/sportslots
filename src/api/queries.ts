@@ -261,6 +261,7 @@ const SportBetPreview_SportBet = `fragment SportBetPreview_SportBet on SportBet 
   outcomes {
     fixture {
       id
+      slug
       name
       status
       eventStatus {

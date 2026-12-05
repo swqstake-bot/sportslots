@@ -9,6 +9,7 @@ import {
   type JournalGroupBy,
   type JournalSource,
 } from '../../utils/betJournal';
+import { calibrationRows, CALIBRATION_MIN_SLIPS, type CalibrationRow } from '../../utils/calibration';
 import './results-panel.css';
 
 const PERIODS = [
@@ -64,6 +65,7 @@ export function ResultsPanel() {
   }, [entries, source, period, nowMs]);
   const total = useMemo(() => summarize(filtered), [filtered]);
   const buckets = useMemo<JournalBucket[]>(() => aggregateBy(filtered, groupBy), [filtered, groupBy]);
+  const calibration = useMemo<CalibrationRow[]>(() => calibrationRows(filtered), [filtered]);
 
   return (
     <div className="results-panel">
@@ -136,6 +138,48 @@ export function ResultsPanel() {
             ))}
           </tbody>
         </table>
+      )}
+      {loaded && calibration.length > 0 && (
+        <section className="results-panel-calibration" aria-label="Calibration">
+          <h4 className="results-panel-subtitle">Calibration: do your slips win as often as the odds say?</h4>
+          <table className="results-panel-table">
+            <thead>
+              <tr>
+                <th>Slip odds</th>
+                <th className="is-num">Slips</th>
+                <th className="is-num">Implied hit</th>
+                <th className="is-num">Actual hit</th>
+                <th className="is-num">Actual ÷ implied</th>
+                <th>Verdict</th>
+              </tr>
+            </thead>
+            <tbody>
+              {calibration.map((r) => (
+                <tr key={r.band}>
+                  <td>{r.band}</td>
+                  <td className="is-num">{r.slips}</td>
+                  <td className="is-num">{r.impliedHitPct.toFixed(1)}%</td>
+                  <td className="is-num">{r.actualHitPct.toFixed(1)}%</td>
+                  <td className={`is-num ${r.significant ? tone(r.ratio - 1) : ''}`}>{r.ratio.toFixed(2)}</td>
+                  <td>
+                    {!r.usable
+                      ? `too few (need ${CALIBRATION_MIN_SLIPS})`
+                      : !r.significant
+                        ? 'in line with the odds'
+                        : r.ratio > 1
+                          ? 'wins more often than priced'
+                          : 'wins less often than priced'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="results-panel-note">
+            Plain won/lost slips only (no cash-outs, voids or Stake Shield). Implied hit = 1 ÷ odds, so it still contains Stake's margin: a ratio
+            just under 1 is normal. The ratio is pulled towards 1 for small samples. Kelly staking in AutoBet uses this table for AutoBet slips
+            of the last 90 days.
+          </p>
+        </section>
       )}
       <p className="results-panel-note">
         ROI = net result / stake of settled bets. Void bets are left out; cash-outs count with their payout. Small samples swing a lot, so judge a

@@ -1,3 +1,4 @@
+import type { StakeMode } from '../utils/stakeSizing';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
@@ -84,6 +85,15 @@ export interface AutoBetSettings {
   dailyStakeLimitUsd: number;
   /** Build and log slips without placing them (test a profile). */
   dryRun: boolean;
+  /** How the stake per slip is chosen: fixed amount, % of balance, or fractional Kelly from own results. */
+  stakeMode: StakeMode;
+  /** stakeMode 'balancePct': percent of the current balance per slip. */
+  stakeBalancePct: number;
+  /** stakeMode 'kelly': share of the full Kelly stake (0.25 = quarter Kelly). */
+  kellyFraction: number;
+  /** Lower / upper bound in USD for balancePct and kelly (max 0 = no cap). */
+  stakeMinUsd: number;
+  stakeMaxUsd: number;
 
   // Stake Shield Settings
   stakeShield: {
@@ -155,6 +165,11 @@ export const DEFAULT_SETTINGS: AutoBetSettings = {
   sessionMaxInvestUsd: 0,
   dailyStakeLimitUsd: 0,
   dryRun: false,
+  stakeMode: 'fixed',
+  stakeBalancePct: 1,
+  kellyFraction: 0.25,
+  stakeMinUsd: 0.1,
+  stakeMaxUsd: 10,
   stakeShield: {
     enabled: false,
     legsThatCanLose: 1,

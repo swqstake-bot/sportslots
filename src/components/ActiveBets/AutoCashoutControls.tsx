@@ -11,13 +11,14 @@ const inputClass =
   'bg-[var(--app-bg-card)] border text-xs px-2 py-1 rounded outline-none transition-all focus:ring-2 focus:ring-[var(--app-accent)]';
 
 export function AutoCashoutControls({ selectedCount, onCashoutSelected, onCopySelectedIds }: AutoCashoutControlsProps) {
-  const { enabled, mode, targetUsd, targetMultiple, maxOpenLegs, lastRunAt, setEnabled, update } = useAutoCashoutStore(
+  const { enabled, mode, targetUsd, targetMultiple, maxOpenLegs, minFairPct, lastRunAt, setEnabled, update } = useAutoCashoutStore(
     useShallow((s) => ({
       enabled: s.enabled,
       mode: s.mode,
       targetUsd: s.targetUsd,
       targetMultiple: s.targetMultiple,
       maxOpenLegs: s.maxOpenLegs,
+      minFairPct: s.minFairPct,
       lastRunAt: s.lastRunAt,
       setEnabled: s.setEnabled,
       update: s.update,
@@ -127,6 +128,20 @@ export function AutoCashoutControls({ selectedCount, onCashoutSelected, onCopySe
           <option value="1">≤ 1 open leg</option>
           <option value="2">≤ 2 open legs</option>
           <option value="3">≤ 3 open legs</option>
+        </select>
+        <select
+          aria-label="Only cash out when the offer is at least this share of the fair value"
+          className={inputClass}
+          style={{ borderColor, color: 'var(--app-text)' }}
+          value={String(minFairPct || 0)}
+          onChange={(e) => update({ minFairPct: Number(e.target.value) || 0 })}
+          title="Fair value = payout × no-margin win chance of the open legs (from current odds). Stake's offer is usually 80–95% of it."
+        >
+          <option value="0">any offer</option>
+          <option value="85">offer ≥ 85% fair</option>
+          <option value="90">offer ≥ 90% fair</option>
+          <option value="95">offer ≥ 95% fair</option>
+          <option value="100">offer ≥ fair</option>
         </select>
       </div>
     </div>

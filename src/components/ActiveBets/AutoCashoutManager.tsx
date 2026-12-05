@@ -8,7 +8,15 @@ import { useSportsFxRates } from '../../hooks/useSportsFxRates';
 import { processSingleBet, BATCH_DELAY_MS, PARALLEL_BATCH_SIZE } from '../../hooks/useCashoutOffers';
 import { fetchAllActiveSportBets } from '../../services/activeSportBets';
 import { getOpenLegsCount, isCashoutDisabledByCustomPrices } from '../../services/cashoutService';
-import { canReachTarget, describeRule, isRuleActive, shouldAutoCashout, type CashoutBetView } from '../../utils/autoCashoutRule';
+import { computeBetFairValue } from '../../services/fairValueService';
+import {
+  canReachTarget,
+  describeRule,
+  isRuleActive,
+  meetsFairFilter,
+  shouldAutoCashout,
+  type CashoutBetView,
+} from '../../utils/autoCashoutRule';
 
 /** Fired after the background auto-cashout cashed a bet out (detail: { betId }). */
 export const AUTO_CASHOUT_EVENT = 'auto-cashout-executed';
@@ -80,7 +88,12 @@ export function AutoCashoutManager() {
             if (bet.cashoutDisabled || multiplier <= 0) continue;
             const view = betView(bet, ratesRef.current);
             const current = useAutoCashoutStore.getState();
-            if (!shouldAutoCashout({ ...view, cashoutValue: view.stake * multiplier }, current)) continue;
+            const offer = view.stake * multiplier;
+            if (!shouldAutoCashout({ ...view, cashoutValue: offer }, current)) continue;
+            if (Number(current.minFairPct) > 0) {
+              const fair = await computeBetFairValue(bet, offer).catch(() => null);
+              if (!meetsFairFilter(fair?.pctOfFair ?? null, current)) continue;
+            }
             try {
               const result = await StakeApi.mutate(Queries.CashoutSportBet, { betId: bet.id, multiplier });
               if (result?.data?.cashoutSportBet) {

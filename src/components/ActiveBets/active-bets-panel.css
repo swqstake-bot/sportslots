@@ -1240,3 +1240,20 @@
     min-height: 0;
   }
 }
+
+/* Fair cashout value (1.0.342) */
+.bet-preview-fair {
+  margin: 4px 0 0;
+  padding: 0 14px;
+  font-size: 11px;
+  color: var(--app-text-muted);
+}
+.bet-preview-leg-fair {
+  color: var(--app-text-muted);
+  font-weight: 500;
+}
+.bet-list-fair {
+  display: block;
+  font-size: 10px;
+  color: var(--app-text-muted);
+}

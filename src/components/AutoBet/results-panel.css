@@ -92,3 +92,17 @@
 .results-panel-error {
   color: var(--app-danger, #f85149);
 }
+
+.results-panel-calibration {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.results-panel-subtitle {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--app-text);
+}

@@ -17,6 +17,7 @@ import {
 } from '../../utils/marketKeywordFilter';
 import { ACTIVE_SPORT_BETS_MAX_TOTAL } from '../../constants/sportsBetLimits';
 import { AUTO_BET_UI_STRATEGIES, STRATEGY_DESCRIPTIONS, type AutoBetUiStrategy } from '../../utils/autoBetStrategy';
+import type { StakeMode } from '../../utils/stakeSizing';
 import { ResultsPanel } from './ResultsPanel';
 import './autobet.css';
 
@@ -279,9 +280,45 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
           </div>
           <div className="copy-feed-fields copy-feed-fields--3">
             <label className="copy-feed-field">
-              <span>Stake per bet · USD</span>
-              <input type="number" step="0.00000001" value={settings.amount} onChange={(e) => updateSettings({ amount: parseFloat(e.target.value) })} />
+              <span>Stake sizing</span>
+              <select aria-label="Stake sizing" value={settings.stakeMode || 'fixed'} onChange={(e) => updateSettings({ stakeMode: e.target.value as StakeMode })}>
+                <option value="fixed">Fixed amount</option>
+                <option value="balancePct">% of balance</option>
+                <option value="kelly">Kelly from my results</option>
+              </select>
             </label>
+            <label className="copy-feed-field">
+              <span>{settings.stakeMode === 'kelly' ? 'Fallback stake · USD' : settings.stakeMode === 'balancePct' ? 'Stake (unused) · USD' : 'Stake per bet · USD'}</span>
+              <input type="number" step="0.00000001" value={settings.amount} disabled={settings.stakeMode === 'balancePct'} onChange={(e) => updateSettings({ amount: parseFloat(e.target.value) })} />
+            </label>
+            {settings.stakeMode === 'balancePct' && (
+              <label className="copy-feed-field">
+                <span>% of balance per slip</span>
+                <input type="number" min={0} step="0.1" value={settings.stakeBalancePct} onChange={(e) => updateSettings({ stakeBalancePct: Math.max(0, parseFloat(e.target.value) || 0) })} />
+              </label>
+            )}
+            {settings.stakeMode === 'kelly' && (
+              <label className="copy-feed-field">
+                <span>Kelly share</span>
+                <select aria-label="Kelly share" value={String(settings.kellyFraction)} onChange={(e) => updateSettings({ kellyFraction: Number(e.target.value) || 0.25 })}>
+                  <option value="0.1">1/10 Kelly (very careful)</option>
+                  <option value="0.25">1/4 Kelly</option>
+                  <option value="0.5">1/2 Kelly (aggressive)</option>
+                </select>
+              </label>
+            )}
+            {settings.stakeMode !== 'fixed' && (
+              <>
+                <label className="copy-feed-field">
+                  <span>Min stake · USD</span>
+                  <input type="number" min={0} step="0.01" value={settings.stakeMinUsd} onChange={(e) => updateSettings({ stakeMinUsd: Math.max(0, parseFloat(e.target.value) || 0) })} />
+                </label>
+                <label className="copy-feed-field">
+                  <span>Max stake · USD</span>
+                  <input type="number" min={0} step="0.01" placeholder="no cap" value={limitValue(settings.stakeMaxUsd)} onChange={(e) => updateSettings({ stakeMaxUsd: parseLimit(e.target.value) })} />
+                </label>
+              </>
+            )}
             <label className="copy-feed-field">
               <span>Min odds</span>
               <input type="number" step="0.01" value={settings.minOdds} onChange={(e) => updateSettings({ minOdds: parseFloat(e.target.value) })} />
@@ -309,6 +346,15 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
               />
             </label>
           </div>
+          {settings.stakeMode === 'balancePct' && (
+            <p className="sports-inline-note">Each slip stakes {settings.stakeBalancePct}% of your current balance, kept between min and max.</p>
+          )}
+          {settings.stakeMode === 'kelly' && (
+            <p className="sports-inline-note">
+              Kelly sizes each slip from how often your AutoBet slips at that price actually won (last 90 days, see Results → Calibration).
+              It needs at least 30 settled slips in the slip's odds band, otherwise it uses the fallback stake. Without an edge it stakes the minimum (min 0 = skip the slip). Always within min and max.
+            </p>
+          )}
         </section>
 
         <section className="copy-feed-block">
@@ -555,7 +601,16 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
         <div className="sports-summary-heading"><h3>Current configuration</h3><span className={`sports-summary-state ${isRunning ? 'is-running' : ''}`}><span aria-hidden="true" />{isRunning ? 'AutoBet running' : 'Ready to configure'}</span></div>
         <dl className="sports-summary-values">
           <div><dt>Strategy</dt><dd>{settings.strategy}</dd></div>
-          <div><dt>Stake per bet</dt><dd>{formatConfigNumber(settings.amount)} USD</dd></div>
+          <div>
+            <dt>Stake per bet</dt>
+            <dd>
+              {settings.stakeMode === 'balancePct'
+                ? `${formatConfigNumber(settings.stakeBalancePct)}% of balance`
+                : settings.stakeMode === 'kelly'
+                  ? `Kelly ×${settings.kellyFraction} (fallback ${formatConfigNumber(settings.amount)} USD)`
+                  : `${formatConfigNumber(settings.amount)} USD`}
+            </dd>
+          </div>
           <div><dt>Wallet currency</dt><dd>{settings.currency.toUpperCase()}</dd></div>
           <div><dt>Events</dt><dd>{settings.gameType === 'all' ? 'Live & upcoming' : settings.gameType === 'live' ? 'Live' : 'Upcoming'}</dd></div>
           <div><dt>Sport</dt><dd>{selectedSport}</dd></div>

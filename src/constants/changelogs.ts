@@ -1,4 +1,10 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.342': [
+    '✨ Fairer Cashout-Wert: In der Wett-Vorschau steht jetzt, was der Schein ohne Buchmacher-Marge wert ist und wie viel Prozent davon das Cashout-Angebot zahlt (z. B. „Angebot 87 % vom fairen Wert“), dazu die aktuelle Gewinnchance pro offenem Leg. In der Liste erscheint der zuletzt geprüfte Wert unter dem Cashout',
+    '✨ Auto-Cashout: neuer Filter „Angebot ≥ 85/90/95/100 % vom fairen Wert“ – ausgezahlt wird nur noch, wenn das Angebot fair genug ist',
+    '✨ Results: neue Tabelle „Calibration“ – gewinnen deine Scheine pro Quotenbereich so oft, wie die Quoten sagen? Mit Hinweis, ob der Unterschied echt oder Zufall ist',
+    '✨ AutoBet-Einsatz: neben festem Betrag jetzt „% vom Guthaben“ oder „Kelly aus meinen Ergebnissen“ (1/10, 1/4 oder 1/2 Kelly), immer mit Mindest- und Höchsteinsatz. Kelly nutzt die Kalibrierung deiner AutoBet-Scheine der letzten 90 Tage und fällt bei zu wenig Daten auf den festen Betrag zurück',
+  ],
   '1.0.341': [
     '✨ Neuer Tab „Results“ im AutoBet: zeigt Einsatz, Netto, ROI und Trefferquote deiner Wetten, aufgeteilt nach Strategie, Profil, Sport, Anzahl Legs, Quotenbereich, Shield, Live/Pre-Match, Quelle und Wochentag. Filter für AutoBet/Copy/alle und 7/30/90 Tage',
     '✨ Jede Wette von AutoBet und Copy wird jetzt mit Quelle, Profil, Strategie, Sport, Legs und Quote gespeichert, das Ergebnis (gewonnen, verloren, Cashout, void) wird automatisch nachgetragen. Auch andere abgeschlossene Wetten landen mit Ergebnis im Archiv (vorher nur gewonnene)',

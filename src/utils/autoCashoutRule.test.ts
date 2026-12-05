@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { canReachTarget, shouldAutoCashout, type AutoCashoutRule } from './autoCashoutRule'
+import { canReachTarget, meetsFairFilter, shouldAutoCashout, type AutoCashoutRule } from './autoCashoutRule'
 
-const usdRule: AutoCashoutRule = { mode: 'usd', targetUsd: 100, targetMultiple: 3, maxOpenLegs: 0 }
-const multRule: AutoCashoutRule = { mode: 'multiple', targetUsd: 0, targetMultiple: 3, maxOpenLegs: 0 }
+const usdRule: AutoCashoutRule = { mode: 'usd', targetUsd: 100, targetMultiple: 3, maxOpenLegs: 0, minFairPct: 0 }
+const multRule: AutoCashoutRule = { mode: 'multiple', targetUsd: 0, targetMultiple: 3, maxOpenLegs: 0, minFairPct: 0 }
 const bet = { stake: 10, potentialMultiplier: 20, usdRate: 1, openLegs: 2 }
 
 describe('canReachTarget', () => {
@@ -40,5 +40,17 @@ describe('shouldAutoCashout', () => {
 
   it('never cashes out without an offer', () => {
     expect(shouldAutoCashout({ ...bet, cashoutValue: 0 }, multRule)).toBe(false)
+  })
+})
+
+describe('meetsFairFilter', () => {
+  it('passes everything when off', () => {
+    expect(meetsFairFilter(null, { minFairPct: 0 })).toBe(true)
+  })
+
+  it('needs a known fair value at or above the minimum', () => {
+    expect(meetsFairFilter(89.9, { minFairPct: 90 })).toBe(false)
+    expect(meetsFairFilter(90, { minFairPct: 90 })).toBe(true)
+    expect(meetsFairFilter(null, { minFairPct: 90 })).toBe(false)
   })
 })
