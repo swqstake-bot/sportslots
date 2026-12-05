@@ -1,18 +1,10 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import { StakeApi } from '../api/client';
-import { Queries } from '../api/queries';
 import { useUserStore, type SportBet } from '../store/userStore';
 import { setShieldOdds } from '../store/shieldOddsCache';
 import { refreshFinishedSportBets, useFinishedSportBets } from '../store/finishedSportBets';
 import { useSportsFxRates, loadSportsFxRates } from './useSportsFxRates';
-import {
-  ACTIVE_SPORT_BETS_MAX_TOTAL,
-  ACTIVE_SPORT_BETS_PAGE_SIZE,
-} from '../constants/sportsBetLimits';
-
-const BATCH_LIMIT = ACTIVE_SPORT_BETS_PAGE_SIZE;
-const MAX_BETS_LIMIT = ACTIVE_SPORT_BETS_MAX_TOTAL;
+import { fetchAllActiveSportBets } from '../services/activeSportBets';
 
 /** Liste liefert oft keinen Cashout – Preview-Werte nicht bei jedem Poll verlieren. */
 function mergePreviewCashoutFields(server: SportBet, prev: SportBet | undefined): SportBet {
@@ -70,23 +62,7 @@ export function useBetHistory({
     loadingActiveRef.current = true;
     setIsLoadingActive(true);
     try {
-      let offset = 0;
-      const all: SportBet[] = [];
-      while (true) {
-        if (all.length >= MAX_BETS_LIMIT) break;
-        const res = await StakeApi.query<{ user?: { activeSportBets?: SportBet[] } }>(Queries.FetchActiveSportBets, {
-          limit: BATCH_LIMIT,
-          offset,
-          name: userName,
-        });
-        if (res.errors) break;
-        const batch = res.data?.user?.activeSportBets ?? [];
-        if (batch.length > 0) all.push(...batch);
-        if (batch.length < BATCH_LIMIT) break;
-        offset += BATCH_LIMIT;
-        await new Promise((r) => setTimeout(r, 300));
-      }
-      const unique = Array.from(new Map(all.map((b) => [b.id, b])).values());
+      const unique = await fetchAllActiveSportBets(userName);
       setActiveBets((prev) => {
         const prevById = new Map(prev.map((b) => [b.id, b]));
         return unique.map((b) => mergePreviewCashoutFields(b, prevById.get(b.id)));

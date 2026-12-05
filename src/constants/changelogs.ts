@@ -1,4 +1,11 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.339': [
+    '✨ AutoBet-Strategien wirken jetzt wirklich: Favorites/Conservative nehmen die kürzesten Quoten, Underdogs/Aggressive die längsten, Balanced die Mitte deines Quotenbereichs, ValueHunter die Märkte mit der geringsten Buchmacher-Marge (vorher liefen alle außer RandomOdds gleich). Unter der Auswahl steht, was die Strategie macht',
+    '✨ AutoBet-Limits: Stop-Loss und Take-Profit (Ergebnis der Session), maximaler Einsatz pro Session und pro Tag, maximale Scheine pro Outcome',
+    '✨ AutoBet: dieselbe Kombination wird nie doppelt gesetzt, auch nicht über mehrere Scans oder wenn sie schon offen ist',
+    '✨ AutoBet: einstellbar, ob Quotenänderungen akzeptiert oder abgelehnt werden',
+    '✨ Auto-Cashout läuft im Hintergrund, auch wenn der Tab „Bet slips“ geschlossen ist, und merkt sich die Einstellungen. Neu: Ziel als Vielfaches vom Einsatz (z. B. 3×) und Filter „höchstens N offene Legs“',
+  ],
   '1.0.338': [
     '🐛 AutoBet: Scan kommender Spiele (z. B. UFC) funktioniert wieder — Stake hat das Feld „liveWidgetUrl“ entfernt, deshalb brach jede Fixture-Abfrage mit einem Fehler ab',
   ],

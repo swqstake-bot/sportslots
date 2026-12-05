@@ -132,6 +132,11 @@ async function refresh(sync: Sync) {
   }
 }
 
+/** Finished bets of the signed-in account outside React (used by AutoBet stop-loss / take-profit). */
+export function getFinishedSportBetsSnapshot(): SportBet[] {
+  return useFinishedStore.getState().history.bets;
+}
+
 export function refreshFinishedSportBets() {
   if (activeSync) void refresh(activeSync);
 }

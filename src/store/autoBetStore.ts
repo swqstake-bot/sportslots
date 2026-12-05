@@ -70,6 +70,19 @@ export interface AutoBetSettings {
   fillUp: boolean; // If true, retry every 3 mins when active sport bets limit reached
   coverWithShield: boolean; // If true, place duplicate bet with shield after normal bet
 
+  /** Odds changes accepted by Stake when placing: any = accept every change, none = reject if odds moved. */
+  oddsChange: 'any' | 'none';
+  /** Max. open/placed slips containing the same outcome (0 = no cap). */
+  maxSlipsPerOutcome: number;
+  /** Stop when this session's settled result is ≤ −X USD (0 = off). */
+  stopLossUsd: number;
+  /** Stop when this session's settled result is ≥ +X USD (0 = off). */
+  takeProfitUsd: number;
+  /** Stop when this session's total stake would exceed X USD (0 = off). */
+  sessionMaxInvestUsd: number;
+  /** Stop when today's AutoBet stake would exceed X USD (0 = off). */
+  dailyStakeLimitUsd: number;
+
   // Stake Shield Settings
   stakeShield: {
     enabled: boolean;
@@ -104,7 +117,7 @@ export interface AutoBetState {
   closeModal: () => void;
 }
 
-const DEFAULT_SETTINGS: AutoBetSettings = {
+export const DEFAULT_SETTINGS: AutoBetSettings = {
   strategy: 'Smart',
   minOdds: 1.2,
   maxOdds: 5.0,
@@ -133,6 +146,12 @@ const DEFAULT_SETTINGS: AutoBetSettings = {
   enabled: false,
   fillUp: false,
   coverWithShield: false,
+  oddsChange: 'any',
+  maxSlipsPerOutcome: 0,
+  stopLossUsd: 0,
+  takeProfitUsd: 0,
+  sessionMaxInvestUsd: 0,
+  dailyStakeLimitUsd: 0,
   stakeShield: {
     enabled: false,
     legsThatCanLose: 1,
@@ -218,6 +237,18 @@ export const useAutoBetStore = create<AutoBetState>()(
     {
       name: 'autobet-storage',
       partialize: (state) => ({ settings: state.settings }),
+      // Settings saved by older versions lack new fields → fill them from the defaults.
+      merge: (persisted, current) => {
+        const saved = (persisted as { settings?: Partial<AutoBetSettings> } | undefined)?.settings;
+        return {
+          ...current,
+          settings: {
+            ...DEFAULT_SETTINGS,
+            ...(saved || {}),
+            stakeShield: { ...DEFAULT_SETTINGS.stakeShield, ...(saved?.stakeShield || {}) },
+          },
+        };
+      },
     }
   )
 );

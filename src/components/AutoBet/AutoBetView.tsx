@@ -16,18 +16,25 @@ import {
   toggleExcludeKeyword,
 } from '../../utils/marketKeywordFilter';
 import { ACTIVE_SPORT_BETS_MAX_TOTAL } from '../../constants/sportsBetLimits';
+import { AUTO_BET_UI_STRATEGIES, STRATEGY_DESCRIPTIONS, type AutoBetUiStrategy } from '../../utils/autoBetStrategy';
 import './autobet.css';
 
-const STRATEGIES: AutoBetStrategy[] = [
-  'Smart',
-  'Conservative',
-  'Aggressive',
-  'Balanced',
-  'Favorites',
-  'Underdogs',
-  'ValueHunter',
-  'RandomOdds',
-];
+const STRATEGIES: AutoBetStrategy[] = [...AUTO_BET_UI_STRATEGIES];
+
+function strategyDescription(strategy: string): string {
+  return STRATEGY_DESCRIPTIONS[strategy as AutoBetUiStrategy]
+    ?? 'Saved strategy from an older version: runs like Smart.';
+}
+
+/** Number input value for optional limits: 0 / empty = off. */
+function limitValue(n: number | undefined): number | '' {
+  return n && n > 0 ? n : '';
+}
+
+function parseLimit(raw: string): number {
+  const n = parseFloat(raw);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
 
 type AutoBetViewProps = {
   layout?: 'sidebar' | 'wide';
@@ -143,6 +150,7 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
       ? 'Starting soon'
       : sports.find((sport) => sport.slug === settings.sportSlug)?.name || settings.sportSlug;
   const hasMarketFilters = Boolean(settings.marketIncludeKeywords || settings.marketExcludeKeywords || settings.outcomeIncludeKeywords);
+  const hasRiskLimits = settings.stopLossUsd > 0 || settings.takeProfitUsd > 0 || settings.sessionMaxInvestUsd > 0 || settings.dailyStakeLimitUsd > 0 || settings.maxSlipsPerOutcome > 0;
   const taskDescription = activeTab === 'copy'
     ? 'Choose a source, define your filters and follow the incoming feed.'
     : activeTab === 'bets'
@@ -258,6 +266,7 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
               </select>
             </label>
           </div>
+          <p className="sports-inline-note">{settings.strategy}: {strategyDescription(settings.strategy)}</p>
         </section>
 
         <section className="copy-feed-block">
@@ -310,6 +319,36 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
               <input type="number" value={settings.numberOfBets} onChange={(e) => updateSettings({ numberOfBets: parseInt(e.target.value) })} />
             </label>
           </div>
+          <div className="copy-feed-fields copy-feed-fields--3" style={{ marginTop: '0.75rem' }}>
+            <label className="copy-feed-field">
+              <span>Stop-loss · USD</span>
+              <input type="number" min={0} step="0.01" placeholder="off" value={limitValue(settings.stopLossUsd)} onChange={(e) => updateSettings({ stopLossUsd: parseLimit(e.target.value) })} />
+            </label>
+            <label className="copy-feed-field">
+              <span>Take-profit · USD</span>
+              <input type="number" min={0} step="0.01" placeholder="off" value={limitValue(settings.takeProfitUsd)} onChange={(e) => updateSettings({ takeProfitUsd: parseLimit(e.target.value) })} />
+            </label>
+            <label className="copy-feed-field">
+              <span>Max stake per session · USD</span>
+              <input type="number" min={0} step="0.01" placeholder="off" value={limitValue(settings.sessionMaxInvestUsd)} onChange={(e) => updateSettings({ sessionMaxInvestUsd: parseLimit(e.target.value) })} />
+            </label>
+            <label className="copy-feed-field">
+              <span>Daily stake limit · USD</span>
+              <input type="number" min={0} step="0.01" placeholder="off" value={limitValue(settings.dailyStakeLimitUsd)} onChange={(e) => updateSettings({ dailyStakeLimitUsd: parseLimit(e.target.value) })} />
+            </label>
+            <label className="copy-feed-field">
+              <span>Max slips per outcome</span>
+              <input type="number" min={0} step={1} placeholder="off" value={limitValue(settings.maxSlipsPerOutcome)} onChange={(e) => updateSettings({ maxSlipsPerOutcome: Math.floor(parseLimit(e.target.value)) })} />
+            </label>
+            <label className="copy-feed-field">
+              <span>Odds changes</span>
+              <select aria-label="Odds changes" value={settings.oddsChange === 'none' ? 'none' : 'any'} onChange={(e) => updateSettings({ oddsChange: e.target.value === 'none' ? 'none' : 'any' })}>
+                <option value="any">Accept any change</option>
+                <option value="none">Reject if odds moved</option>
+              </select>
+            </label>
+          </div>
+          <p className="sports-inline-note">Empty = off. Stop-loss and take-profit count settled bets of the running session; open bets count as 0. The same combination is never placed twice, also not if it is already open.</p>
           {settings.fillUp && <p className="sports-inline-note">Fill-up is enabled: the bet target does not stop this mode. AutoBet fills to the active-bet limit and checks again later.</p>}
           <div className="copy-feed-chips">
             <Chip on={!!settings.ignoreLiveGames} onClick={() => updateSettings({ ignoreLiveGames: !settings.ignoreLiveGames })}>
@@ -515,9 +554,10 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
           <div><dt>Sport</dt><dd>{selectedSport}</dd></div>
           <div><dt>Odds per leg</dt><dd>{formatConfigNumber(settings.minOdds)} – {formatConfigNumber(settings.maxOdds)}</dd></div>
           <div><dt>Legs per bet</dt><dd>{settings.minLegs} – {settings.maxLegs}</dd></div>
+          <div><dt>Odds changes</dt><dd>{settings.oddsChange === 'none' ? 'Reject if moved' : 'Accept any'}</dd></div>
           <div><dt>Run mode</dt><dd>{settings.fillUp ? `Fill up to ${ACTIVE_SPORT_BETS_MAX_TOTAL} active bets` : `${settings.numberOfBets} bets`}</dd></div>
         </dl>
-        {(hasTournamentScope(settings) || settings.onlyToday || settings.maxKickoffDate || settings.eventFilter || hasMarketFilters || settings.stakeShield?.enabled || settings.coverWithShield || settings.ignoreLiveGames) && (
+        {(hasTournamentScope(settings) || hasRiskLimits || settings.onlyToday || settings.maxKickoffDate || settings.eventFilter || hasMarketFilters || settings.stakeShield?.enabled || settings.coverWithShield || settings.ignoreLiveGames) && (
           <div className="sports-summary-filters">
             <h4>Additional rules</h4>
             {hasTournamentScope(settings) && <span>Fixed tournament{settings.fillUpEventMaxLegs ? ' · fill legs per event' : ''}</span>}
@@ -527,6 +567,11 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
             {hasMarketFilters && <span>Player prop filters</span>}
             {settings.stakeShield?.enabled && <span>Stake Shield{settings.stakeShield.strictMode ? ' · strict' : ''} · {settings.stakeShield.legsThatCanLose || 1} protected leg(s)</span>}
             {settings.coverWithShield && <span>Additional shield bet</span>}
+            {settings.stopLossUsd > 0 && <span>Stop-loss −{formatConfigNumber(settings.stopLossUsd)} USD</span>}
+            {settings.takeProfitUsd > 0 && <span>Take-profit +{formatConfigNumber(settings.takeProfitUsd)} USD</span>}
+            {settings.sessionMaxInvestUsd > 0 && <span>Max {formatConfigNumber(settings.sessionMaxInvestUsd)} USD per session</span>}
+            {settings.dailyStakeLimitUsd > 0 && <span>Max {formatConfigNumber(settings.dailyStakeLimitUsd)} USD per day</span>}
+            {settings.maxSlipsPerOutcome > 0 && <span>Max {settings.maxSlipsPerOutcome} slips per outcome</span>}
           </div>
         )}
         <p className="sports-summary-note">{isRunning ? 'Changes to this configuration can affect the running AutoBet. Some event filters apply on the next scan.' : 'Review these values before starting. Advanced options remain available below the main configuration.'}</p>

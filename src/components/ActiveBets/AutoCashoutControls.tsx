@@ -1,22 +1,33 @@
+import { useShallow } from 'zustand/react/shallow';
+import { useAutoCashoutStore } from '../../store/autoCashoutStore';
+
 interface AutoCashoutControlsProps {
-  enabled: boolean;
-  targetUsd: number;
-  onEnabledChange: (v: boolean) => void;
-  onTargetChange: (v: number) => void;
   selectedCount: number;
   onCashoutSelected: () => void;
   onCopySelectedIds?: () => void;
 }
 
-export function AutoCashoutControls({
-  enabled,
-  targetUsd,
-  onEnabledChange,
-  onTargetChange,
-  selectedCount,
-  onCashoutSelected,
-  onCopySelectedIds,
-}: AutoCashoutControlsProps) {
+const inputClass =
+  'bg-[var(--app-bg-card)] border text-xs px-2 py-1 rounded outline-none transition-all focus:ring-2 focus:ring-[var(--app-accent)]';
+
+export function AutoCashoutControls({ selectedCount, onCashoutSelected, onCopySelectedIds }: AutoCashoutControlsProps) {
+  const { enabled, mode, targetUsd, targetMultiple, maxOpenLegs, lastRunAt, setEnabled, update } = useAutoCashoutStore(
+    useShallow((s) => ({
+      enabled: s.enabled,
+      mode: s.mode,
+      targetUsd: s.targetUsd,
+      targetMultiple: s.targetMultiple,
+      maxOpenLegs: s.maxOpenLegs,
+      lastRunAt: s.lastRunAt,
+      setEnabled: s.setEnabled,
+      update: s.update,
+    }))
+  );
+  const borderColor = enabled ? 'var(--app-accent)' : 'var(--app-border)';
+  const title = enabled
+    ? `Runs in the background every minute, also when this tab is closed.${lastRunAt ? ` Last check ${new Date(lastRunAt).toLocaleTimeString()}.` : ''}`
+    : 'Auto cashout runs in the background while the app is open.';
+
   return (
     <div
       className="flex items-center gap-3 px-4 py-2 border-l border-r transition-all duration-300"
@@ -24,6 +35,7 @@ export function AutoCashoutControls({
         borderColor: 'var(--app-border)',
         ...(enabled ? { background: 'rgba(var(--app-accent-rgb), 0.06)', boxShadow: 'inset 0 0 20px rgba(var(--app-accent-rgb), 0.08)' } : {}),
       }}
+      title={title}
     >
       {selectedCount > 0 && (
         <>
@@ -55,7 +67,7 @@ export function AutoCashoutControls({
             type="checkbox"
             id="auto-cashout-toggle"
             checked={enabled}
-            onChange={(e) => onEnabledChange(e.target.checked)}
+            onChange={(e) => setEnabled(e.target.checked)}
             className="peer sr-only"
           />
           <label
@@ -68,30 +80,54 @@ export function AutoCashoutControls({
             />
           </label>
         </div>
-        <div className="flex items-center gap-2">
-          <span
-            className="text-xs font-bold"
-            style={{ color: enabled ? 'var(--app-accent)' : 'var(--app-text-muted)' }}
-          >
-            AUTO CASHOUT ≥
-          </span>
-          <div className="relative">
-            <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs" style={{ color: 'var(--app-text-muted)' }}>
-              $
-            </span>
-            <input
-              type="number"
-              min={0}
-              className="bg-[var(--app-bg-card)] border text-xs pl-4 pr-2 py-1 rounded w-20 outline-none transition-all focus:ring-2 focus:ring-[var(--app-accent)]"
-              style={{
-                borderColor: enabled ? 'var(--app-accent)' : 'var(--app-border)',
-                color: 'var(--app-text)',
-              }}
-              value={targetUsd}
-              onChange={(e) => onTargetChange(Math.max(0, Number(e.target.value) || 0))}
-            />
-          </div>
-        </div>
+        <span className="text-xs font-bold" style={{ color: enabled ? 'var(--app-accent)' : 'var(--app-text-muted)' }}>
+          AUTO CASHOUT ≥
+        </span>
+        {mode === 'multiple' ? (
+          <input
+            type="number"
+            min={1}
+            step="0.1"
+            aria-label="Auto cashout target multiple of stake"
+            className={`${inputClass} w-16`}
+            style={{ borderColor, color: 'var(--app-text)' }}
+            value={targetMultiple}
+            onChange={(e) => update({ targetMultiple: Math.max(0, Number(e.target.value) || 0) })}
+          />
+        ) : (
+          <input
+            type="number"
+            min={0}
+            aria-label="Auto cashout target in USD"
+            className={`${inputClass} w-20`}
+            style={{ borderColor, color: 'var(--app-text)' }}
+            value={targetUsd}
+            onChange={(e) => update({ targetUsd: Math.max(0, Number(e.target.value) || 0) })}
+          />
+        )}
+        <select
+          aria-label="Auto cashout unit"
+          className={inputClass}
+          style={{ borderColor, color: 'var(--app-text)' }}
+          value={mode}
+          onChange={(e) => update({ mode: e.target.value === 'multiple' ? 'multiple' : 'usd' })}
+        >
+          <option value="usd">USD</option>
+          <option value="multiple">× stake</option>
+        </select>
+        <select
+          aria-label="Only bets with at most this many open legs"
+          className={inputClass}
+          style={{ borderColor, color: 'var(--app-text)' }}
+          value={String(maxOpenLegs || 0)}
+          onChange={(e) => update({ maxOpenLegs: Number(e.target.value) || 0 })}
+          title="Only cash out bets with at most this many open legs"
+        >
+          <option value="0">any open legs</option>
+          <option value="1">≤ 1 open leg</option>
+          <option value="2">≤ 2 open legs</option>
+          <option value="3">≤ 3 open legs</option>
+        </select>
       </div>
     </div>
   );

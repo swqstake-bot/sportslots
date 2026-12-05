@@ -1,0 +1,56 @@
+/**
+ * Auto-cashout rule (pure): decides from a bet's stake, cashout offer and open legs
+ * whether the background auto-cashout should cash it out.
+ */
+
+export type AutoCashoutMode = 'usd' | 'multiple';
+
+export interface AutoCashoutRule {
+  mode: AutoCashoutMode;
+  /** mode 'usd': cash out when the offer is worth at least this many USD. */
+  targetUsd: number;
+  /** mode 'multiple': cash out when the offer is at least this multiple of the stake (e.g. 3 = 3× stake). */
+  targetMultiple: number;
+  /** Only bets with at most this many unsettled legs (0 = any). */
+  maxOpenLegs: number;
+}
+
+export interface CashoutBetView {
+  /** Stake in the bet's currency. */
+  stake: number;
+  /** Highest possible payout multiplier of the slip (0 = unknown). */
+  potentialMultiplier: number;
+  /** USD per unit of the bet's currency, null when no rate is known. */
+  usdRate: number | null;
+  openLegs: number;
+}
+
+export function isRuleActive(rule: AutoCashoutRule): boolean {
+  return rule.mode === 'multiple' ? Number(rule.targetMultiple) > 1 : Number(rule.targetUsd) > 0;
+}
+
+/** Cheap pre-check before asking Stake for a cashout offer: can this bet still reach the target at all? */
+export function canReachTarget(bet: CashoutBetView, rule: AutoCashoutRule): boolean {
+  if (!isRuleActive(rule)) return false;
+  const maxLegs = Math.floor(Number(rule.maxOpenLegs) || 0);
+  if (maxLegs > 0 && bet.openLegs > maxLegs) return false;
+  const pm = Number(bet.potentialMultiplier) || 0;
+  if (rule.mode === 'multiple') return pm <= 0 || pm >= rule.targetMultiple;
+  if (bet.usdRate == null || !(bet.stake > 0)) return false;
+  return pm <= 0 || bet.stake * pm * bet.usdRate >= rule.targetUsd;
+}
+
+/** True when the current cashout offer meets the rule. `cashoutValue` is in the bet's currency. */
+export function shouldAutoCashout(bet: CashoutBetView & { cashoutValue: number }, rule: AutoCashoutRule): boolean {
+  if (!canReachTarget(bet, rule)) return false;
+  if (!(bet.cashoutValue > 0)) return false;
+  if (rule.mode === 'multiple') return bet.stake > 0 && bet.cashoutValue / bet.stake >= rule.targetMultiple;
+  return bet.usdRate != null && bet.cashoutValue * bet.usdRate >= rule.targetUsd;
+}
+
+/** Short German-free label used in the UI and toasts. */
+export function describeRule(rule: AutoCashoutRule): string {
+  const target = rule.mode === 'multiple' ? `≥ ${rule.targetMultiple}× stake` : `≥ $${rule.targetUsd}`;
+  const legs = rule.maxOpenLegs > 0 ? `, ≤ ${rule.maxOpenLegs} open leg${rule.maxOpenLegs === 1 ? '' : 's'}` : '';
+  return `${target}${legs}`;
+}

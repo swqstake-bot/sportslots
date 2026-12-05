@@ -16,12 +16,12 @@ import {
   resolveCashoutMultiplierForBet,
 } from '../../services/cashoutService';
 import { useCashoutOffers } from '../../hooks/useCashoutOffers';
-import { useAutoCashout } from '../../hooks/useAutoCashout';
 import { useBetHistory } from '../../hooks/useBetHistory';
 import { rankActiveBetsByCashoutUsd, useTopActiveBetsCashout } from '../../hooks/useTopActiveBetsCashout';
 import { BetPreviewModal } from './BetPreviewModal';
 import { BetPreviewPanel } from './BetPreviewPanel';
 import { AutoCashoutControls } from './AutoCashoutControls';
+import { AUTO_CASHOUT_EVENT } from './AutoCashoutManager';
 import { BetTableSkeleton } from '../ui/BetTableSkeleton';
 import { CollapsibleSection } from './CollapsibleSection';
 import { BetListCard } from './BetListCard';
@@ -102,13 +102,10 @@ export function ActiveBetsPanel({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'active' | 'finished' | 'top15'>('active');
   const [top15Copied, setTop15Copied] = useState(false);
-  const [autoCashoutEnabled, setAutoCashoutEnabled] = useState(false);
-  const [autoCashoutTargetUsd, setAutoCashoutTargetUsd] = useState(500);
   const [selectedBetIds, setSelectedBetIds] = useState<Set<string>>(new Set());
   const [previewBet, setPreviewBet] = useState<SportBet | null>(null);
   const [matchSearch, setMatchSearch] = useState('');
   const didOpenInitialPreviewRef = useRef(false);
-  const autoCashoutFxWarningRef = useRef<Set<string>>(new Set());
 
   useTopActiveBetsCashout({
     usdRates,
@@ -152,27 +149,21 @@ export function ActiveBetsPanel({
     clearActiveBetsPreview();
   }, [clearActiveBetsPreview]);
 
-  const { checkSingleBetAutoCashout, evaluateAutoCashout } = useAutoCashout({
-    enabled: autoCashoutEnabled,
-    targetUsd: autoCashoutTargetUsd,
-    activeBets,
-    setActiveBets,
-    usdRates,
-    onAutoCashoutSuccess: () => showToast('Auto cashout executed', 'success'),
-    onAutoCashoutFxMissing: (currency) => {
-      const key = String(currency || 'unknown').toUpperCase();
-      if (autoCashoutFxWarningRef.current.has(key)) return;
-      autoCashoutFxWarningRef.current.add(key);
-      showToast(`Auto cashout paused for ${key}: FX rate missing`, 'info');
-    },
-  });
-
   const { refreshCashoutOffers } = useCashoutOffers({
     activeBets,
     setActiveBets,
-    onSingleBetProcessed: checkSingleBetAutoCashout,
     enabled: true,
   });
+
+  // Background auto-cashout (AutoCashoutManager) removed a bet → drop it from this list too.
+  useEffect(() => {
+    const onAutoCashout = (ev: Event) => {
+      const betId = (ev as CustomEvent<{ betId?: string }>).detail?.betId;
+      if (betId) setActiveBets((prev) => prev.filter((b) => b.id !== betId));
+    };
+    window.addEventListener(AUTO_CASHOUT_EVENT, onAutoCashout);
+    return () => window.removeEventListener(AUTO_CASHOUT_EVENT, onAutoCashout);
+  }, [setActiveBets]);
 
   const handleCashout = async (betId: string, multiplier: number) => {
     try {
@@ -246,12 +237,6 @@ export function ActiveBetsPanel({
   useEffect(() => {
     refreshCashoutOffersRef.current = refreshCashoutOffers;
   }, [refreshCashoutOffers]);
-
-  useEffect(() => {
-    if (autoCashoutEnabled) {
-      evaluateAutoCashout();
-    }
-  }, [activeBets, autoCashoutEnabled, evaluateAutoCashout]);
 
   const handlePreviewBet = useCallback(async (bet: SportBet) => {
     if (previewBet?.id === bet.id) {
@@ -667,10 +652,6 @@ export function ActiveBetsPanel({
         </button>
 
         <AutoCashoutControls
-          enabled={autoCashoutEnabled}
-          targetUsd={autoCashoutTargetUsd}
-          onEnabledChange={setAutoCashoutEnabled}
-          onTargetChange={setAutoCashoutTargetUsd}
           selectedCount={selectedBetIds.size}
           onCashoutSelected={handleCashoutSelected}
           onCopySelectedIds={copySelectedIds}

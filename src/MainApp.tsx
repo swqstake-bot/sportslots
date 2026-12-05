@@ -8,6 +8,7 @@ import { StakeApi } from './api/client';
 import { Queries } from './api/queries';
 import { AutoBetManager } from './components/AutoBet/AutoBetManager';
 import { CopyBetManager } from './components/AutoBet/CopyBetManager';
+import { AutoCashoutManager } from './components/ActiveBets/AutoCashoutManager';
 import { AutoBetView } from './components/AutoBet/AutoBetView';
 import { useUserStore, type SportBet } from './store/userStore';
 import { useUiStore } from './store/uiStore';
@@ -379,6 +380,7 @@ function App() {
       {/* AutoBet Manager (Headless): always mounted to avoid remount restarts */}
       <AutoBetManager />
       <CopyBetManager />
+      <AutoCashoutManager />
     </div>
   );
 }

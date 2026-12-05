@@ -24,6 +24,20 @@ import {
   formatKickoffWindowLog,
   getKickoffWindowBounds,
 } from '../utils/fixtureKickoff';
+import {
+  addDailyStakeUsd,
+  addToExposure,
+  exposureFromBets,
+  marketMarginPct,
+  outcomeUnderCap,
+  readDailyStakeUsd,
+  riskLimitStopReason,
+  sessionNetUsd,
+  slipSignature,
+  strategyPool,
+  strategyTargetLegs,
+} from '../utils/autoBetStrategy';
+import { getFinishedSportBetsSnapshot } from '../store/finishedSportBets';
 
 // Helper to generate UUID for bets
 const generateUUID = () => {
@@ -156,15 +170,6 @@ function mapTournamentFixtureListType(scanType: string): string {
 
 const TOURNAMENT_FIXTURE_LIMIT_CAP = 50;
 
-/** Kanonische Signatur einer Kombination (Reihenfolge egal). */
-function slipSignature(outcomeIds: Array<string | number | undefined>): string {
-  return outcomeIds
-    .filter((x) => x != null && x !== '')
-    .map(String)
-    .sort()
-    .join('\u0000');
-}
-
 function clampTournamentFixtureLimit(scanLimit: number | undefined): number {
   const n = scanLimit && scanLimit > 0 ? scanLimit : 50;
   return Math.min(Math.max(1, n), TOURNAMENT_FIXTURE_LIMIT_CAP);
@@ -177,12 +182,22 @@ export function useAutoBetEngine() {
   const processingRef = useRef(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const placedBetsCount = useRef(0);
+  /** Combinations already open or placed this session (never placed twice). */
+  const sessionSignaturesRef = useRef<Set<string>>(new Set());
+  /** outcomeId → number of open/placed slips containing it (for the per-outcome cap). */
+  const outcomeCountsRef = useRef<Map<string, number>>(new Map());
+  /** Bet ids placed this session (for stop-loss / take-profit). */
+  const sessionBetIdsRef = useRef<Set<string>>(new Set());
 
   // Reset count when starting
   useEffect(() => {
     if (isRunning) {
       placedBetsCount.current = 0;
       useAutoBetStore.getState().resetSessionStats();
+      const exposure = exposureFromBets(useUserStore.getState().activeBets || []);
+      sessionSignaturesRef.current = exposure.signatures;
+      outcomeCountsRef.current = exposure.outcomeCounts;
+      sessionBetIdsRef.current = new Set();
     }
   }, [isRunning]);
 
@@ -311,6 +326,25 @@ export function useAutoBetEngine() {
             setIsProcessing(false);
             return;
         }
+      }
+
+      // 0b. Session risk limits (stop-loss / take-profit / stake caps)
+      const toUsdAmount = (amount: number, currency: string): number | null => {
+        const cur = String(currency || '').toLowerCase();
+        if (cur === 'usd') return amount;
+        const rate = ratesMap[cur];
+        return Number.isFinite(rate) && rate > 0 ? amount * rate : null;
+      };
+      const cycleRisk = riskLimitStopReason(settings, {
+        sessionNetUsd: sessionNetUsd(sessionBetIdsRef.current, getFinishedSportBetsSnapshot(), toUsdAmount).netUsd,
+        sessionInvestedUsd: useAutoBetStore.getState().investedUsd,
+        dailyStakedUsd: readDailyStakeUsd(),
+        nextStakeUsd: 0,
+      });
+      if (cycleRisk) {
+        addLog(`${cycleRisk} Stopping AutoBet.`, 'warning');
+        stop();
+        return;
       }
 
       // 1. Check Balance
@@ -617,6 +651,10 @@ export function useAutoBetEngine() {
                             // Reset counter if we found an active market
                             consecutiveMarketInactive = 0;
 
+                            const marginPct = marketMarginPct(
+                              (market.outcomes || []).filter((o: any) => o?.active).map((o: any) => Number(o.odds))
+                            );
+
                             const marketHaystack = marketKeywordHaystack([
                               group.name,
                               group.translation,
@@ -682,6 +720,7 @@ export function useAutoBetEngine() {
                                 sportSlug: sport.slug, // Track sport slug for mixing validation
                                 isLive: isFixtureLiveMatch(fixture),
                                 fixtureStartTimeMs: getFixtureStartTimeMs(fixture),
+                                marginPct: marginPct ?? undefined,
                                 });
                             } else {
                                 rejections.odds++;
@@ -745,8 +784,9 @@ export function useAutoBetEngine() {
 
       // Use a local balance tracker to prevent overspending before the store updates
       let localAvailableBalance = currentBalance;
-      /** Bereits in diesem AutoBet-Durchlauf platzierte outcomeId-Kombinationen (nicht erneut wählen). */
-      const placedSlipSignatures = new Set<string>();
+      /** Offene + in dieser Session platzierte outcomeId-Kombinationen (nicht erneut wählen). */
+      const placedSlipSignatures = sessionSignaturesRef.current;
+      const outcomeCounts = outcomeCountsRef.current;
 
       // Fill-up: place until API account cap; otherwise cap by numberOfBets.
       while (useAutoBetStore.getState().isRunning) {
@@ -783,6 +823,19 @@ export function useAutoBetEngine() {
             return;
         }
 
+        // Stake limits (session / day) before every bet
+        const stakeLimitReason = riskLimitStopReason(currentSettings, {
+            sessionNetUsd: 0,
+            sessionInvestedUsd: useAutoBetStore.getState().investedUsd,
+            dailyStakedUsd: readDailyStakeUsd(),
+            nextStakeUsd: Number(currentSettings.amount) || 0,
+        });
+        if (stakeLimitReason) {
+            addLog(`${stakeLimitReason} Stopping AutoBet.`, 'warning');
+            stop();
+            return;
+        }
+
         const forceUpcomingLoop = currentSettings.stakeShield?.enabled || currentSettings.ignoreLiveGames;
         applyCandidateOrder(currentSettings.strategy, candidates, currentSettings.gameType, forceUpcomingLoop);
 
@@ -792,17 +845,24 @@ export function useAutoBetEngine() {
 
         const maxLegsToUse = Math.max(currentSettings.maxLegs, minLegsToUse);
 
-        const uniqueFixtureCount = new Set(candidates.map((c) => c.fixtureId)).size;
+        const maxPerOutcome = Number(currentSettings.maxSlipsPerOutcome) || 0;
+        const availableCandidates = maxPerOutcome > 0
+            ? candidates.filter((c) => outcomeUnderCap(outcomeCounts, c.outcomeId, maxPerOutcome))
+            : candidates;
+        const uniqueFixtureCount = new Set(availableCandidates.map((c) => c.fixtureId)).size;
 
         let targetLegs: number;
         if (currentSettings.fillUpEventMaxLegs && resolveTournamentScope(currentSettings)) {
             targetLegs = Math.min(uniqueFixtureCount, currentSettings.maxLegs);
         } else {
-            targetLegs = Math.min(
-                maxLegsToUse,
-                Math.max(minLegsToUse, Math.floor(Math.random() * (maxLegsToUse - minLegsToUse + 1)) + minLegsToUse)
-            );
+            targetLegs = strategyTargetLegs(currentSettings.strategy, minLegsToUse, maxLegsToUse);
         }
+
+        // Strategy decides which candidates a slip may use (Favorites → shortest prices, …)
+        const slipPool = strategyPool(currentSettings.strategy, availableCandidates, Math.max(targetLegs, minLegsToUse), {
+            minOdds: currentSettings.minOdds,
+            maxOdds: currentSettings.maxOdds,
+        });
 
         // Helper to check mixing compatibility
         const isCompatible = (newCand: any, currentSelections: any[]) => {
@@ -818,13 +878,13 @@ export function useAutoBetEngine() {
             return true;
         };
 
-        const rotN = Math.max(1, candidates.length);
+        const rotN = Math.max(1, slipPool.length);
         const maxPickAttempts = Math.max(100, rotN * 4);
 
         let selections: any[] = [];
         let pickAttempts = 0;
         while (pickAttempts < maxPickAttempts) {
-          selections = buildSlipRandomized(candidates, targetLegs, isCompatible);
+          selections = buildSlipRandomized(slipPool, targetLegs, isCompatible);
           if (selections.length < minLegsToUse) {
             pickAttempts++;
             continue;
@@ -835,7 +895,12 @@ export function useAutoBetEngine() {
         }
 
         if (selections.length < minLegsToUse) {
-            addLog(`Could not form a valid bet slip with ${minLegsToUse} unique fixtures. Retrying selection...`, 'warning');
+            addLog(
+              maxPerOutcome > 0 && availableCandidates.length < candidates.length
+                ? `Could not form a valid bet slip with ${minLegsToUse} unique fixtures (${candidates.length - availableCandidates.length} lines hit the max-slips-per-outcome cap). Retrying selection...`
+                : `Could not form a valid bet slip with ${minLegsToUse} unique fixtures. Retrying selection...`,
+              'warning'
+            );
             useAutoBetStore.getState().bumpSkipped(1);
             consecutiveFailures++;
             await new Promise(r => setTimeout(r, 1000));
@@ -960,7 +1025,7 @@ export function useAutoBetEngine() {
                 currency: currentSettings.currency,
                 outcomeIds: outcomeIds.map(id => id.toString()),
                 betType: 'sports',
-                oddsChange: 'any',
+                oddsChange: currentSettings.oddsChange === 'none' ? 'none' : 'any',
                 identifier: identifier
             };
 
@@ -1003,11 +1068,25 @@ export function useAutoBetEngine() {
                 localAvailableBalance -= loopCryptoAmount; // Deduct locally
                 consecutiveFailures = 0; // Reset failure count
                 useAutoBetStore.getState().bumpPlaced(Number(currentSettings.amount) || 0);
+                addDailyStakeUsd(Number(currentSettings.amount) || 0);
+                if (betId) sessionBetIdsRef.current.add(String(betId));
                 addLog(`Bet #${placedBetsCount.current}/${maxBets} placed successfully — ID: ${betId}`, 'success');
                 placedSlipSignatures.add(slipSignature(outcomeIds));
+                addToExposure(outcomeCounts, outcomeIds.map(String));
                 
                 // === Cover with Shield Logic ===
-                if (currentSettings.coverWithShield && betPlaced) {
+                const coverLimitReason = currentSettings.coverWithShield
+                    ? riskLimitStopReason(currentSettings, {
+                        sessionNetUsd: 0,
+                        sessionInvestedUsd: useAutoBetStore.getState().investedUsd,
+                        dailyStakedUsd: readDailyStakeUsd(),
+                        nextStakeUsd: Number(currentSettings.amount) || 0,
+                      })
+                    : null;
+                if (coverLimitReason) {
+                    addLog(`Cover Bet skipped: ${coverLimitReason}`, 'warning');
+                }
+                if (currentSettings.coverWithShield && betPlaced && !coverLimitReason) {
                      try {
                         addLog('Cover with Shield: Attempting to place duplicate shielded bet...', 'info');
                         
@@ -1046,7 +1125,7 @@ export function useAutoBetEngine() {
                                 currency: currentSettings.currency,
                                 outcomeIds: outcomeIds.map(id => id.toString()),
                                 betType: 'sports',
-                                oddsChange: 'any',
+                                oddsChange: currentSettings.oddsChange === 'none' ? 'none' : 'any',
                                 identifier: coverIdentifier,
                                 stakeShieldEnabled: true,
                                 stakeShieldProtectionLevel: coverShieldProtectionLevel,
@@ -1067,6 +1146,8 @@ export function useAutoBetEngine() {
                                 placedBetsCount.current += 1;
                                 localAvailableBalance -= loopCryptoAmount;
                                 useAutoBetStore.getState().bumpPlaced(Number(currentSettings.amount) || 0);
+                                addDailyStakeUsd(Number(currentSettings.amount) || 0);
+                                if (coverId) sessionBetIdsRef.current.add(String(coverId));
                                 addLog(
                                   `Bet #${placedBetsCount.current}/${maxBets} placed successfully (Cover Shield) — ID: ${coverId}`,
                                   'success'
