@@ -20,6 +20,7 @@ import { AUTO_BET_UI_STRATEGIES, STRATEGY_DESCRIPTIONS, type AutoBetUiStrategy }
 import type { StakeMode } from '../../utils/stakeSizing';
 import { ResultsPanel } from './ResultsPanel';
 import { AiProfileComposer } from '../AI/AiProfileComposer';
+import { SportsPromotionsPanel } from '../AI/SportsPromotionsPanel';
 import { AiDiagnosePanel } from '../AI/AiDiagnosePanel';
 import './autobet.css';
 
@@ -440,6 +441,8 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
         </section>
 
         <AiProfileComposer sports={sports} />
+
+        <SportsPromotionsPanel sports={sports} />
 
         <ProfilesPanel mode="autobet" />
 

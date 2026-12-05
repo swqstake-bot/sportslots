@@ -14,6 +14,7 @@ import { marketKeywordHaystack, normalizeMatchText } from '../../utils/marketKey
 import { formatSportBetShareIdForCopy } from '../../utils/stakeSportsUrl';
 import { MatchTracker } from './MatchTracker';
 import { computeBetFairValue, type BetFairValue } from '../../services/fairValueService';
+import { AiSlipNewsCheck } from '../AI/AiSlipNewsCheck';
 
 function getLegStatus(outcome: SportBetOutcome): 'won' | 'lost' | 'open' {
   const s = (outcome?.status ?? '').toLowerCase();
@@ -230,6 +231,8 @@ export function BetPreviewPanel({
               : `Fair value ${formatUsd(fair.fairValue, bet.currency)} · offer ${fair.pctOfFair == null ? '—' : `${fair.pctOfFair.toFixed(0)}%`} of fair${fair.estimated ? ' (estimated margin)' : ''}`}
         </p>
       )}
+
+      {statusTone === 'active' && <AiSlipNewsCheck bet={bet} />}
 
       <div className="bet-preview-legs-head">
         <span>Selections</span>

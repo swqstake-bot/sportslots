@@ -3,7 +3,7 @@
  * which holds the API key; this file only forwards data and results.
  */
 
-export type AiFeatureId = 'autobet-diagnose' | 'autobet-profile' | 'results-analyst';
+export type AiFeatureId = 'autobet-diagnose' | 'autobet-profile' | 'results-analyst' | 'promo-reader' | 'slip-news-check';
 export type AiModel = 'claude-opus-5-5' | 'claude-sonnet-5-5' | 'claude-haiku-5-5';
 
 export const AI_MODEL_LABELS: Record<AiModel, string> = {

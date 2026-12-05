@@ -7,7 +7,13 @@ import { app, ipcMain, safeStorage } from 'electron';
 import Anthropic from '@anthropic-ai/sdk';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { FEATURES, SHARED_RULES, isAiFeatureId, type AiFeatureId } from './aiFeatures.js';
+import type {
+  BetaContentBlockParam,
+  BetaMessageParam,
+  BetaTool,
+  BetaToolUnion,
+} from '@anthropic-ai/sdk/resources/beta/messages/messages';
+import { FEATURES, SHARED_RULES, isAiFeatureId, type AiFeature, type AiFeatureId } from './aiFeatures.js';
 
 export const AI_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] as const;
 export type AiModel = (typeof AI_MODELS)[number];
@@ -204,6 +210,143 @@ async function record(cfg: AiConfig, entry: AiCallRecord) {
 
 let running = 0;
 
+const SUBMIT_TOOL = 'submit_result';
+/** Upper bound of requests in one web-search run (pause_turn resumes plus one reminder to submit). */
+const MAX_TOOL_ROUNDS = 5;
+
+type RunOk = { ok: true; data: unknown; costUsd: number; model: string; usage: { input: number; output: number } };
+type RunFail = { ok: false; code: string; error: string; costUsd?: number; model?: string };
+
+interface RunContext {
+  client: Anthropic;
+  cfg: AiConfig;
+  feature: AiFeatureId;
+  def: AiFeature;
+  system: string;
+  input: unknown;
+  inputJson: string;
+}
+
+/** Structured output (output_config.format): one request, the answer is JSON text. */
+async function runJsonFeature(ctx: RunContext): Promise<RunOk | RunFail> {
+  const { client, cfg, feature, def } = ctx;
+  const useFallback = FALLBACK_MODELS.has(cfg.model);
+  const stream = client.beta.messages.stream({
+    model: cfg.model,
+    max_tokens: def.maxTokens,
+    system: ctx.system,
+    output_config: { effort: def.effort, format: { type: 'json_schema', schema: def.schema } },
+    messages: [{ role: 'user', content: `Data (JSON):\n${ctx.inputJson}` }],
+    ...(useFallback ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
+  });
+  const msg = await stream.finalMessage();
+  const costUsd = responseCostUsd(cfg.model, msg.usage);
+  const servedBy = msg.model || cfg.model;
+  const base = { costUsd, model: servedBy, usage: { input: msg.usage.input_tokens, output: msg.usage.output_tokens } };
+
+  if (msg.stop_reason === 'refusal') {
+    await record(cfg, { at: Date.now(), feature, model: servedBy, costUsd, ok: false });
+    return { ok: false, code: 'refusal', error: 'The model declined this request.', ...base };
+  }
+  if (msg.stop_reason === 'max_tokens') {
+    await record(cfg, { at: Date.now(), feature, model: servedBy, costUsd, ok: false });
+    return { ok: false, code: 'truncated', error: 'The answer was cut off. Narrow the data and try again.', ...base };
+  }
+  const text = msg.content
+    .map((block) => (block.type === 'text' ? block.text : ''))
+    .join('')
+    .trim();
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    await record(cfg, { at: Date.now(), feature, model: servedBy, costUsd, ok: false });
+    return { ok: false, code: 'bad-output', error: 'The answer could not be read. Try again.', ...base };
+  }
+  await record(cfg, { at: Date.now(), feature, model: servedBy, costUsd, ok: true });
+  return { ok: true, data, ...base };
+}
+
+/**
+ * Web search run: the model searches (server tool) and hands its answer to a strict client tool.
+ * Handles pause_turn (resend the paused turn unchanged, keep the container) and one reminder if it stops without submitting.
+ * No server-side fallback here, to keep the multi-request turn simple.
+ */
+async function runWebSearchFeature(ctx: RunContext): Promise<RunOk | RunFail> {
+  const { client, cfg, feature, def } = ctx;
+  const web = def.webSearch!;
+  const tools: BetaToolUnion[] = [
+    {
+      type: 'web_search_20260318',
+      name: 'web_search',
+      max_uses: web.maxSearches(ctx.input),
+      response_inclusion: 'excluded',
+    },
+    {
+      name: SUBMIT_TOOL,
+      description: web.submitDescription,
+      input_schema: def.schema as BetaTool.InputSchema,
+      strict: true,
+    },
+  ];
+  const messages: BetaMessageParam[] = [{ role: 'user', content: `Data (JSON):\n${ctx.inputJson}` }];
+  let container: string | undefined;
+  let costUsd = 0;
+  let servedBy: string = cfg.model;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let reminded = false;
+
+  const fail = async (code: string, error: string): Promise<RunFail> => {
+    await record(cfg, { at: Date.now(), feature, model: servedBy, costUsd, ok: false });
+    return { ok: false, code, error, costUsd, model: servedBy };
+  };
+
+  try {
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+      const msg = await client.beta.messages
+        .stream({
+          model: cfg.model,
+          max_tokens: def.maxTokens,
+          system: ctx.system,
+          output_config: { effort: def.effort },
+          tools,
+          tool_choice: { type: 'auto' },
+          messages,
+          ...(container ? { container } : {}),
+        })
+        .finalMessage();
+      costUsd += responseCostUsd(cfg.model, msg.usage);
+      servedBy = msg.model || servedBy;
+      inputTokens += msg.usage.input_tokens || 0;
+      outputTokens += msg.usage.output_tokens || 0;
+      if (msg.container?.id) container = msg.container.id;
+
+      if (msg.stop_reason === 'refusal') return await fail('refusal', 'The model declined this request.');
+      if (msg.stop_reason === 'max_tokens') return await fail('truncated', 'The answer was cut off. Check fewer legs and try again.');
+
+      const submit = msg.content.find((block) => block.type === 'tool_use' && block.name === SUBMIT_TOOL);
+      if (submit && submit.type === 'tool_use' && submit.input && typeof submit.input === 'object') {
+        await record(cfg, { at: Date.now(), feature, model: servedBy, costUsd, ok: true });
+        return { ok: true, data: submit.input, costUsd, model: servedBy, usage: { input: inputTokens, output: outputTokens } };
+      }
+      if (msg.stop_reason === 'pause_turn') {
+        messages.push({ role: 'assistant', content: msg.content as BetaContentBlockParam[] });
+        continue;
+      }
+      if (reminded) break;
+      reminded = true;
+      messages.push({ role: 'assistant', content: msg.content as BetaContentBlockParam[] });
+      messages.push({ role: 'user', content: `Call ${SUBMIT_TOOL} now with your result.` });
+    }
+    return await fail('bad-output', 'The AI did not return a result. Try again.');
+  } catch (err) {
+    // Requests before the error may already have cost money: count them.
+    if (costUsd > 0) await record(cfg, { at: Date.now(), feature, model: servedBy, costUsd, ok: false });
+    return { ...errorResult(err), ...(costUsd > 0 ? { costUsd } : {}) };
+  }
+}
+
 async function runFeature(payload: unknown) {
   const { feature, input } = (payload && typeof payload === 'object' ? payload : {}) as { feature?: unknown; input?: unknown };
   if (!isAiFeatureId(feature)) return { ok: false, code: 'feature', error: 'Unknown AI feature.' };
@@ -225,44 +368,18 @@ async function runFeature(payload: unknown) {
   if (running >= 2) return { ok: false, code: 'busy', error: 'Two AI requests are already running. Wait for one to finish.' };
 
   const language = cfg.language === 'en' ? 'English' : 'German';
-  const client = new Anthropic({ apiKey: key, maxRetries: 2, timeout: 180_000 });
-  const useFallback = FALLBACK_MODELS.has(cfg.model);
+  const ctx: RunContext = {
+    client: new Anthropic({ apiKey: key, maxRetries: 2, timeout: def.webSearch ? 300_000 : 180_000 }),
+    cfg,
+    feature,
+    def,
+    system: `${SHARED_RULES}\n\n${def.task}\n\nToday is ${new Date().toISOString().slice(0, 10)}. Write all text for the user in ${language}. Keep field keys and option values exactly as given.`,
+    input,
+    inputJson,
+  };
   running += 1;
   try {
-    const stream = client.beta.messages.stream({
-      model: cfg.model,
-      max_tokens: def.maxTokens,
-      system: `${SHARED_RULES}\n\n${def.task}\n\nWrite all text for the user in ${language}. Keep field keys and option values exactly as given.`,
-      output_config: { effort: def.effort, format: { type: 'json_schema', schema: def.schema } },
-      messages: [{ role: 'user', content: `Data (JSON):\n${inputJson}` }],
-      ...(useFallback ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
-    });
-    const msg = await stream.finalMessage();
-    const costUsd = responseCostUsd(cfg.model, msg.usage);
-    const servedBy = msg.model || cfg.model;
-    const base = { costUsd, model: servedBy, usage: { input: msg.usage.input_tokens, output: msg.usage.output_tokens } };
-
-    if (msg.stop_reason === 'refusal') {
-      await record(cfg, { at: Date.now(), feature, model: servedBy, costUsd, ok: false });
-      return { ok: false, code: 'refusal', error: 'The model declined this request.', ...base };
-    }
-    if (msg.stop_reason === 'max_tokens') {
-      await record(cfg, { at: Date.now(), feature, model: servedBy, costUsd, ok: false });
-      return { ok: false, code: 'truncated', error: 'The answer was cut off. Narrow the data and try again.', ...base };
-    }
-    const text = msg.content
-      .map((block) => (block.type === 'text' ? block.text : ''))
-      .join('')
-      .trim();
-    let data: unknown;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      await record(cfg, { at: Date.now(), feature, model: servedBy, costUsd, ok: false });
-      return { ok: false, code: 'bad-output', error: 'The answer could not be read. Try again.', ...base };
-    }
-    await record(cfg, { at: Date.now(), feature, model: servedBy, costUsd, ok: true });
-    return { ok: true, data, ...base };
+    return def.webSearch ? await runWebSearchFeature(ctx) : await runJsonFeature(ctx);
   } catch (err) {
     return errorResult(err);
   } finally {

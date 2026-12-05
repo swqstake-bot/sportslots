@@ -1,4 +1,8 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.344': [
+    '✨ AutoBet: neuer Bereich „Sports promotions“ – zeigt die aktuellen Sport- und Esport-Promos von Stake (direkt aus Stakes Promo-System). „Read with AI“ erklärt die Bedingungen (Einzel/Kombi, Mindesteinsatz, Märkte, Frist, was die Promo ungültig macht), sagt ehrlich, ob AutoBet das kann, und schlägt passende Einstellungen vor. Die Antwort wird gespeichert und kostet beim nächsten Öffnen nichts',
+    '✨ Wett-Vorschau: „Check news“ – die KI sucht im Web nach Verletzungen, Aufstellungen und Spielverlegungen für die offenen Legs und markiert jedes Leg mit OK, Caution, Risk oder No info, mit Quellen-Links. Nur ein Hinweis, keine Garantie. Kostet wegen der Websuche mehr als die anderen KI-Helfer (Kosten werden angezeigt)',
+  ],
   '1.0.343': [
     '✨ KI-Helfer (optional): In Settings → AI deinen eigenen Anthropic-API-Schlüssel eintragen (wird verschlüsselt gespeichert und bleibt im Hauptprozess). Modell wählbar (Opus 5.5, Sonnet 5.5, Haiku 5.5), Antwortsprache und Monatslimit (Standard 10 $), Kosten jedes Aufrufs werden angezeigt',
     '✨ Activity: „Why does AutoBet find nothing?“ – die KI erklärt anhand der Ablehnungszähler des letzten Scans und des Logs, warum nichts gesetzt wird, und schlägt Änderungen vor',

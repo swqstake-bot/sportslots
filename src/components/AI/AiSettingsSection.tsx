@@ -6,6 +6,8 @@ const FEATURE_LABELS: Record<string, string> = {
   'autobet-diagnose': 'Why no bets?',
   'autobet-profile': 'Profile from a sentence',
   'results-analyst': 'Results analysis',
+  'promo-reader': 'Promotion reader',
+  'slip-news-check': 'News check (web search)',
 };
 
 /** Settings → AI: API key (stored encrypted in the main process), model, language and monthly limit. */
