@@ -1,4 +1,11 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.343': [
+    '✨ KI-Helfer (optional): In Settings → AI deinen eigenen Anthropic-API-Schlüssel eintragen (wird verschlüsselt gespeichert und bleibt im Hauptprozess). Modell wählbar (Opus 5.5, Sonnet 5.5, Haiku 5.5), Antwortsprache und Monatslimit (Standard 10 $), Kosten jedes Aufrufs werden angezeigt',
+    '✨ Activity: „Why does AutoBet find nothing?“ – die KI erklärt anhand der Ablehnungszähler des letzten Scans und des Logs, warum nichts gesetzt wird, und schlägt Änderungen vor',
+    '✨ AutoBet: „Describe a profile“ – Profil in einem Satz beschreiben (z. B. „Tennis heute, Quoten 1.3–1.6, 3 Beine, max 2 $“), die KI macht daraus Einstellungen. Optional direkt als Profil speichern',
+    '✨ Results: „Analyse with AI“ – Bericht zu deinen Ergebnissen (was läuft, was nicht, Auffälligkeiten mit Stichprobengröße) und Vorschläge',
+    '🛡️ Die KI setzt nie selbst Wetten. Vorschläge erscheinen als Vorher/Nachher-Liste und gelten erst nach „Apply“. Gelockerte Limits, höhere Einsätze oder Dry run aus sind rot markiert und nicht vorausgewählt',
+  ],
   '1.0.342': [
     '✨ Fairer Cashout-Wert: In der Wett-Vorschau steht jetzt, was der Schein ohne Buchmacher-Marge wert ist und wie viel Prozent davon das Cashout-Angebot zahlt (z. B. „Angebot 87 % vom fairen Wert“), dazu die aktuelle Gewinnchance pro offenem Leg. In der Liste erscheint der zuletzt geprüfte Wert unter dem Cashout',
     '✨ Auto-Cashout: neuer Filter „Angebot ≥ 85/90/95/100 % vom fairen Wert“ – ausgezahlt wird nur noch, wenn das Angebot fair genug ist',

@@ -100,6 +100,7 @@ import {
   loadTelegramConfig,
   saveTelegramConfig,
 } from './telegramUser.js';
+import { registerAiIpc } from './aiService.js';
 
 let win: BrowserWindow | null;
 let loginWin: BrowserWindow | null;
@@ -3638,6 +3639,9 @@ ipcMain.handle('proxy-request', async (_event, { url, method = 'GET', headers = 
         doRequest(url);
     });
 });
+
+// AI features (Anthropic API key stays in the main process)
+registerAiIpc();
 
 // Telegram (GramJS): eigenes Konto / Kanal-Nachrichten laden
 ipcMain.handle('telegram-config-get', async () => loadTelegramConfig());

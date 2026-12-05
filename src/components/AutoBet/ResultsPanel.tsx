@@ -10,6 +10,7 @@ import {
   type JournalSource,
 } from '../../utils/betJournal';
 import { calibrationRows, CALIBRATION_MIN_SLIPS, type CalibrationRow } from '../../utils/calibration';
+import { AiAnalystPanel } from '../AI/AiAnalystPanel';
 import './results-panel.css';
 
 const PERIODS = [
@@ -94,6 +95,14 @@ export function ResultsPanel() {
         <div><span className="copy-feed-kpi-label">ROI</span><strong className={tone(total.roiPct)}>{pct(total.roiPct)}</strong></div>
         <div><span className="copy-feed-kpi-label">Hit rate</span><strong>{total.hitRatePct == null ? '—' : `${total.hitRatePct.toFixed(1)}%`}</strong></div>
       </div>
+
+      {loaded && (
+        <AiAnalystPanel
+          entries={filtered}
+          periodLabel={PERIODS.find(([id]) => id === period)?.[1] ?? period}
+          sourceLabel={SOURCES.find(([id]) => id === source)?.[1] ?? source}
+        />
+      )}
 
       <div className="results-panel-groups" role="tablist" aria-label="Group by">
         <span className="results-panel-groups-label">Group by</span>

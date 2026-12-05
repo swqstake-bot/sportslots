@@ -19,6 +19,8 @@ import { ACTIVE_SPORT_BETS_MAX_TOTAL } from '../../constants/sportsBetLimits';
 import { AUTO_BET_UI_STRATEGIES, STRATEGY_DESCRIPTIONS, type AutoBetUiStrategy } from '../../utils/autoBetStrategy';
 import type { StakeMode } from '../../utils/stakeSizing';
 import { ResultsPanel } from './ResultsPanel';
+import { AiProfileComposer } from '../AI/AiProfileComposer';
+import { AiDiagnosePanel } from '../AI/AiDiagnosePanel';
 import './autobet.css';
 
 const STRATEGIES: AutoBetStrategy[] = [...AUTO_BET_UI_STRATEGIES];
@@ -437,6 +439,8 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
           </div>
         </section>
 
+        <AiProfileComposer sports={sports} />
+
         <ProfilesPanel mode="autobet" />
 
         <details
@@ -758,6 +762,7 @@ export function AutoBetView({ layout = 'sidebar' }: AutoBetViewProps) {
                         Clear activity
                     </button>
                  </div>
+                 {logSource !== 'copy' && <AiDiagnosePanel sportSlugs={sports.map((sp) => sp.slug)} />}
                  <div className="sports-activity-list scrollbar-thin" style={{ scrollbarColor: 'var(--app-border) transparent' }}>
                     {unifiedLogs.length === 0 ? (
                         <div className="sports-activity-empty">

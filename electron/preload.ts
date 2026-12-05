@@ -3,6 +3,12 @@ import pkg from '../package.json' with { type: 'json' };
 import type { StakebotxRendererBridgeInfo } from './stakebotxBridgeTypes.js';
 
 const INVOKE_ALLOWLIST = new Set([
+    'ai-status',
+    'ai-set-key',
+    'ai-clear-key',
+    'ai-test-key',
+    'ai-set-config',
+    'ai-run',
     'api-request',
     'cruncher-api-fetch',
     /** SSP-Parität: RGS `rotateSeed` im Main (gleiche Session/Headers wie `api-request`). */

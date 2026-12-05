@@ -470,6 +470,7 @@ export function useAutoBetEngine() {
       const marketExcludeKw = parseMarketKeywords(settings.marketExcludeKeywords);
       const outcomeIncludeKw = parseMarketKeywords(settings.outcomeIncludeKeywords);
       const rejections = { status: 0, kickoff: 0, odds: 0, marketStatus: 0, outcomeStatus: 0, noMarkets: 0, marketFilter: 0 };
+      let fixturesSeen = 0;
       let consecutiveMarketInactive = 0;
 
       if (marketIncludeKw.length || marketExcludeKw.length || outcomeIncludeKw.length) {
@@ -582,6 +583,7 @@ export function useAutoBetEngine() {
                     fixtures = Array.from(uniqueMap.values()).slice(0, settings.scanLimit || 50);
                 }
                 
+                fixturesSeen += fixtures.length;
                 // addLog(`Found ${fixtures.length} fixtures for ${sport.name} (${type})`, 'info');
                 
                 // 4. Extract Candidates (Outcomes)
@@ -792,6 +794,14 @@ export function useAutoBetEngine() {
         rejections.marketFilter;
       useAutoBetStore.getState().bumpScanned(candidates.length + rejectedCount);
       if (rejectedCount > 0) useAutoBetStore.getState().bumpSkipped(rejectedCount);
+      useAutoBetStore.getState().setLastScan({
+        at: Date.now(),
+        sports: sportsToScan.map((s) => s.slug || s.name),
+        gameType: settings.gameType,
+        fixtures: fixturesSeen,
+        candidates: candidates.length,
+        rejections: { ...rejections },
+      });
 
       if (candidates.length === 0) {
         const filterHint =

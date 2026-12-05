@@ -4,6 +4,7 @@ import { useUiStore } from '../../store/uiStore'
 import { useStakeSiteStore } from '../../store/stakeSiteStore'
 import { migrateLegacyWonBetsBeforeReset } from '../../store/wonBetsCache'
 import { MirrorSelect } from './MirrorSelect'
+import { AiSettingsSection } from '../AI/AiSettingsSection'
 import type { WorkspaceDestination } from './workspaceNavigation'
 
 interface WorkspaceSettingsProps {
@@ -63,6 +64,7 @@ export function WorkspaceSettings({ onNavigate, onLogin, onSessionRevalidate, on
         <label className="workspace-setting-row"><span><strong>Start page</strong><span className="workspace-setting-help">Applied the next time you open the app.</span></span><select value={startPage} onChange={event => setStartPage(event.target.value === 'overview' ? 'overview' : 'last')}><option value="last">Last workspace</option><option value="overview">Overview</option></select></label>
       </div>
     </section>
+    <AiSettingsSection />
     <section className="workspace-settings-section" aria-labelledby="settings-data">
       <div className="workspace-settings-description"><h3 id="settings-data">Data & diagnostics</h3><p>Review imported files or open the technical tools for Casino.</p></div>
       <div className="workspace-settings-controls"><div className="workspace-setting-row"><div><strong>Import analysis</strong><p>Import JSONL sessions, filter Casino and Sports bets, and export results.</p></div><button type="button" className="workspace-button" onClick={() => onNavigate({ view: 'logger' })}>Open analysis</button></div><div className="workspace-setting-row"><div><strong>Casino diagnostics</strong><p>API details, logs and existing troubleshooting tools.</p></div><button type="button" className="workspace-button" onClick={() => onNavigate({ view: 'casino', casinoMode: 'logs' })}>Open diagnostics</button></div></div>

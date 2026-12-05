@@ -103,6 +103,16 @@ export interface AutoBetSettings {
   };
 }
 
+/** Counters of the last AutoBet scan (not persisted); input for "Why no bets?". */
+export interface AutoBetScanDiagnostics {
+  at: number;
+  sports: string[];
+  gameType: string;
+  fixtures: number;
+  candidates: number;
+  rejections: Record<string, number>;
+}
+
 export interface AutoBetState {   
   settings: AutoBetSettings;
   logs: AutoBetLog[];
@@ -113,6 +123,7 @@ export interface AutoBetState {
   scannedCount: number;
   investedUsd: number;
   lastScanAt: number | null;
+  lastScan: AutoBetScanDiagnostics | null;
   
   updateSettings: (settings: Partial<AutoBetSettings>) => void;
   start: () => void;
@@ -125,6 +136,7 @@ export interface AutoBetState {
   bumpSkipped: (n?: number) => void;
   bumpScanned: (n: number) => void;
   updateHeartbeat: () => void;
+  setLastScan: (scan: AutoBetScanDiagnostics) => void;
   openModal: () => void;
   closeModal: () => void;
 }
@@ -189,6 +201,7 @@ export const useAutoBetStore = create<AutoBetState>()(
       scannedCount: 0,
       investedUsd: 0,
       lastScanAt: null,
+      lastScan: null,
 
       updateSettings: (newSettings) => set((state) => ({
         settings: { ...state.settings, ...newSettings },
@@ -248,6 +261,7 @@ export const useAutoBetStore = create<AutoBetState>()(
       bumpScanned: (n) =>
         set((state) => ({ scannedCount: state.scannedCount + Math.max(0, n) })),
       updateHeartbeat: () => set({ lastScanAt: Date.now() }),
+      setLastScan: (scan) => set({ lastScan: scan }),
 
       openModal: () => set({ isModalOpen: true }),
       closeModal: () => set({ isModalOpen: false }),
