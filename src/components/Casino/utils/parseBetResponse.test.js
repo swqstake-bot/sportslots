@@ -265,4 +265,53 @@ describe('parseBetResponse', () => {
       expect(result.shouldStopOnBonus).toBe(false)
     })
   })
+
+  describe('Stake Engine book events (Pop Up Atlas / Swaq Studios)', () => {
+    const board = [['hourglass', 'hourglass', 'anchor'], ['spyglass', 'spyglass', 'spyglass'], ['atlas', 'compass', 'compass'], ['atlas', 'anchor', 'wheel'], ['atlas', 'compass', 'wheel']]
+    const stakeEngineResponse = (state, mode = 'base') =>
+      createResponse({
+        round: { state, mode, payoutMultiplier: 0, active: false, events: [{ awa: 0 }] },
+        _stakeEngine: { raw: { round: { state, mode } }, winMinor: 0 },
+      })
+
+    it('detects a natural chapter trigger in the base game with the atlas count', () => {
+      const state = [
+        { type: 'spin', kind: 'base', index: 0, board, mult: 1, lineWins: [], scatter: { count: 4, win: 500 }, win: 500, total: 500 },
+        { type: 'trigger', chapter: 2, atlases: 4, spins: 10, charted: ['compass', 'owl'], voyage: 'grand' },
+        { type: 'spin', kind: 'free', index: 1, board, mult: 2, lineWins: [], win: 0, stack: 2, spinsLeft: 9, total: 500 },
+        { type: 'retrigger', chapter: 3, atlases: 3, spins: 10, charted: 'turtle', spinsLeft: 19 },
+        { type: 'spin', kind: 'free', index: 2, board, mult: 2, lineWins: [], win: 0, stack: 2, spinsLeft: 18, total: 500 },
+        { type: 'chapterEnd', total: 500, stack: 2 },
+        { type: 'total', win: 500 },
+      ]
+      const result = parseBetResponse(stakeEngineResponse(state), 100)
+      expect(result.isBonus).toBe(true)
+      expect(result.shouldStopOnBonus).toBe(true)
+      expect(result.bonusFeatureId).toBe('fs')
+      expect(result.scatterCount).toBe(4)
+    })
+
+    it('detects a bought VOYAGE chapter (no voyage field) with 3 atlases', () => {
+      const state = [
+        { type: 'spin', kind: 'buy', index: 0, board, mult: 1, lineWins: [], scatter: { count: 3, win: 200 }, win: 200, total: 200 },
+        { type: 'trigger', chapter: 2, atlases: 3, spins: 10, charted: ['compass'] },
+        { type: 'spin', kind: 'free', index: 1, board, thick: [{ cell: 11, symbol: 'turtle', sheets: 2, stage: [11, 14] }], mult: 2, lineWins: [], win: 0, stack: 2, spinsLeft: 9, total: 200 },
+        { type: 'chapterEnd', total: 200, stack: 2 },
+        { type: 'total', win: 200 },
+      ]
+      const result = parseBetResponse(stakeEngineResponse(state, 'voyage'), 100)
+      expect(result.isBonus).toBe(true)
+      expect(result.scatterCount).toBe(3)
+    })
+
+    it('does not flag a PULL TAB base spin with a stage as bonus', () => {
+      const state = [
+        { type: 'spin', kind: 'base', index: 0, board, thick: [{ cell: 4, symbol: 'spyglass', sheets: 3, stage: [3, 4, 6, 7] }], pullTab: { symbol: 'owl', reels: [1, 3] }, mult: 3, lineWins: [{ line: 0, symbol: 'owl', count: 3, win: 450 }], win: 450, total: 450 },
+        { type: 'total', win: 450 },
+      ]
+      const result = parseBetResponse(stakeEngineResponse(state, 'pulltab'), 100)
+      expect(result.isBonus).toBe(false)
+      expect(result.shouldStopOnBonus).toBe(false)
+    })
+  })
 })

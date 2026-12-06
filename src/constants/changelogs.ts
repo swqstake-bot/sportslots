@@ -1,4 +1,8 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.345': [
+    '🐛 Slots: Pop Up Atlas (Swaq Studios) – Freispiel-Kapitel werden jetzt als Bonus erkannt, auch Retrigger und gekaufte Voyage/Grand/Uncharted-Runden. Die Scatter-Zahl kommt aus den Atlanten (3, 4 oder 5), damit greift auch „Stopp ab X Scattern“. Vorher lief der Bot bei jedem Bonus einfach weiter',
+    '🐛 Bonus Hunt: Bei Pop Up Atlas ist das Kapitel schon in derselben Runde komplett ausgespielt – der Gewinn zählt jetzt in der Statistik, statt auf 0 gesetzt zu werden',
+  ],
   '1.0.344': [
     '✨ AutoBet: neuer Bereich „Sports promotions“ – zeigt die aktuellen Sport- und Esport-Promos von Stake (direkt aus Stakes Promo-System). „Read with AI“ erklärt die Bedingungen (Einzel/Kombi, Mindesteinsatz, Märkte, Frist, was die Promo ungültig macht), sagt ehrlich, ob AutoBet das kann, und schlägt passende Einstellungen vor. Die Antwort wird gespeichert und kostet beim nächsten Öffnen nichts',
     '✨ Wett-Vorschau: „Check news“ – die KI sucht im Web nach Verletzungen, Aufstellungen und Spielverlegungen für die offenen Legs und markiert jedes Leg mit OK, Caution, Risk oder No info, mit Quellen-Links. Nur ein Hinweis, keine Garantie. Kostet wegen der Websuche mehr als die anderen KI-Helfer (Kosten werden angezeigt)',

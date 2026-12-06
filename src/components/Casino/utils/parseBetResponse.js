@@ -176,8 +176,14 @@ const STATE_FS_RUNNING_TYPES = new Set([
 
 function stateScatterCount(s) {
   if (Array.isArray(s?.positions) && s.positions.length) return s.positions.length
-  const n = Number(s?.count ?? s?.scatterCount)
+  // Pop Up Atlas: trigger/retrigger tragen die Scatter-Zahl als `atlases`.
+  const n = Number(s?.count ?? s?.scatterCount ?? s?.atlases)
   return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/** Pop Up Atlas: „trigger“/„retrigger“ öffnen ein Freispiel-Kapitel ({ atlases, spins, voyage? }). */
+function isChapterTrigger(s, tNorm) {
+  return (tNorm === 'trigger' || tNorm === 'retrigger') && Number(s?.spins) > 0
 }
 
 function extractBonusFeatureFromState(state) {
@@ -186,7 +192,7 @@ function extractBonusFeatureFromState(state) {
   let scatterCount = null
   for (const s of state) {
     const tNorm = String(s?.type || '').toLowerCase().replace(/[_-]/g, '')
-    if (tNorm === 'scattertrigger' && !s?.isRetrigger) {
+    if ((tNorm === 'scattertrigger' && !s?.isRetrigger) || (tNorm === 'trigger' && isChapterTrigger(s, tNorm))) {
       scatterCount = stateScatterCount(s)
       break
     }
@@ -198,6 +204,13 @@ function extractBonusFeatureFromState(state) {
       return { bonusFeatureId: 'fs', scatterCount: stateScatterCount(s) ?? scatterCount }
     }
     if (STATE_FS_RUNNING_TYPES.has(tNorm)) {
+      return { bonusFeatureId: 'fs', scatterCount }
+    }
+    // Pop Up Atlas: Kapitel-Trigger (Scatter = atlases) bzw. Freispiel als `spin` mit kind „free“.
+    if (isChapterTrigger(s, tNorm)) {
+      return { bonusFeatureId: 'fs', scatterCount: scatterCount ?? stateScatterCount(s) }
+    }
+    if (tNorm === 'spin' && String(s?.kind || '').toLowerCase() === 'free') {
       return { bonusFeatureId: 'fs', scatterCount }
     }
     // Generisch: jedes Book-Event mit „freespin“ im Typ (z. B. freeSpinsStart, freeSpinsRetrigger) ist ein Freispiel-Bonus.

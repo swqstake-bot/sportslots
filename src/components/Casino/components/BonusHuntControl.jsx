@@ -1097,9 +1097,10 @@ export default function BonusHuntControl({
                 .map((s) => String(s?.type || '').toLowerCase().replace(/[_-]/g, ''))
                 .filter(Boolean)
             )
+            // Pop Up Atlas: trigger … chapterEnd = Kapitel komplett im selben Book ausgespielt.
             const autoResolvedInSameSpin =
-              stateTypes.has('freespintrigger') &&
-              stateTypes.has('freespinend')
+              (stateTypes.has('freespintrigger') && stateTypes.has('freespinend')) ||
+              (stateTypes.has('trigger') && stateTypes.has('chapterend'))
             if (autoResolvedInSameSpin) {
               shouldStopOnBonus = false
             }
