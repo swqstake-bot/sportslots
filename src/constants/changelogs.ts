@@ -1,4 +1,8 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.346': [
+    '🐛 Slot-Statistik: Bei kleinen Einsätzen (z. B. 0,02 bei Pop Up Atlas) wurden viele kleine Gewinne doppelt gezählt. Ein 0,8×- oder 1,2×-Gewinn wird auf 2 Cent gerundet, die Stake-Abrechnung fand dadurch ihren eigenen Spin nicht und schrieb den Gewinn zusätzlich auf einen verlorenen Spin. Net, ROI, Total Won und die Kurve zeigten so Profit, obwohl das Guthaben sank',
+    '🐛 Stake-Engine-Slots (Swaq Studios u. a.): Einsatz und Gewinn kommen jetzt immer direkt aus der Spielrunde, die Stake-Abrechnung liefert nur noch die Bet-ID. Ausnahme: gestoppte Boni, deren Gewinn erst nach dem Ausspielen feststeht. Bereits gezählte Spins einer laufenden Session bleiben falsch, bitte Session neu starten',
+  ],
   '1.0.345': [
     '🐛 Slots: Pop Up Atlas (Swaq Studios) – Freispiel-Kapitel werden jetzt als Bonus erkannt, auch Retrigger und gekaufte Voyage/Grand/Uncharted-Runden. Die Scatter-Zahl kommt aus den Atlanten (3, 4 oder 5), damit greift auch „Stopp ab X Scattern“. Vorher lief der Bot bei jedem Bonus einfach weiter',
     '🐛 Bonus Hunt: Bei Pop Up Atlas ist das Kapitel schon in derselben Runde komplett ausgespielt – der Gewinn zählt jetzt in der Statistik, statt auf 0 gesetzt zu werden',

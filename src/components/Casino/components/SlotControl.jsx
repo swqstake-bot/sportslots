@@ -11,7 +11,7 @@ import { getEffectiveBetAmount } from '../constants/bet'
 import { parseBetResponse } from '../utils/parseBetResponse'
 import { formatBetLabel, formatAmount, toUnits, toMinor } from '../utils/formatAmount'
 import { convertMinorToUsdMajor } from '../utils/monetaryContract'
-import { canonicalizeGoldCoinCode, isGoldCoinCurrency } from '../utils/currencyMeta'
+import { isGoldCoinCurrency } from '../utils/currencyMeta'
 import {
   createEmptyCasinoAggregate,
   recomputeCasinoAggregate,
@@ -44,6 +44,16 @@ import {
   shouldTriggerStakeRgsSeedReset,
 } from '../utils/stakeRgsSeedRotate'
 import { isStakeEngineSlot } from '../utils/stakeRgsSlug'
+import {
+  FALLBACK_RECONCILE_WINDOW_MS,
+  PENDING_HOUSE_RECONCILE_SOURCES,
+  betHistoryCurrencyKey,
+  findPendingRowForHouseReconcile,
+  housePayoutMultiplierFromAmounts,
+  normalizeBetHistorySource,
+  resolveReconcileWin,
+  settleHouseReconcileAmounts,
+} from '../utils/houseReconcile'
 import {
   formatHouseBetShareIdForRow,
   pickStakeHouseBetShareRawId,
@@ -125,26 +135,10 @@ const SESSION_DEPENDENT_BET_LEVELS = [500, 1000, 2000, 5000, 10000, 20000, 50000
 
 const EMPTY_TARGET_MULTIS = []
 const BET_HISTORY_DEDUP_MAX = 6000
-const FALLBACK_RECONCILE_WINDOW_MS = 60000
-/** Stop-on-bonus: User kann den Bonus länger als 60s spielen — Settlement muss die offene Zeile treffen. */
-const STOPPED_BONUS_RECONCILE_WINDOW_MS = 30 * 60 * 1000
-const PENDING_HOUSE_RECONCILE_SOURCES = new Set(['placebet', 'http_fallback'])
-
-/** WS emits camelCase (`houseBets`); reconcile/orphan paths always use lowercase. */
-function normalizeBetHistorySource(source) {
-  return String(source || 'unknown').trim().toLowerCase()
-}
 
 function isHouseBetHistorySource(source) {
   const s = normalizeBetHistorySource(source)
   return s === 'housebets' || s === 'mybetupdated'
-}
-
-/** Normalize currency for bet-history signatures (gold ↔ XGC, sweeps ↔ XSC). */
-function betHistoryCurrencyKey(code) {
-  const c = String(code || '').toLowerCase()
-  if (isGoldCoinCurrency(c)) return canonicalizeGoldCoinCode(c)
-  return c
 }
 
 /** Attach houseBets.iid onto bet-history rows (Bet ID column). */
@@ -236,134 +230,6 @@ function claimOrphanHouseShare(buf, { betAmount, winAmount, payoutMultiplier, cu
   return houseShareFieldsFromParsed(claimed)
 }
 
-/** Pick win amount without net+gross double-count (placeBet often gross, house sometimes net). */
-function housePayoutMultiplierFromAmounts(bet, win) {
-  const b = Number(bet) || 0
-  const w = Number(win) || 0
-  if (b <= 0 || w < 0) return NaN
-  return w / b
-}
-
-function resolveReconcileWin(placeWin, houseWin, bet, payoutMultiplier) {
-  const p = Number(placeWin) || 0
-  const h = Number(houseWin) || 0
-  const b = Number(bet) || 0
-  const m = Number(payoutMultiplier) || 0
-  if (h <= 0 && p <= 0) return 0
-  if (h <= 0) return p
-  if (p <= 0) return h
-  // One side net, other gross (±stake).
-  if (b > 0 && Math.abs(h + b - p) <= Math.max(1, b * 0.05)) return p
-  if (b > 0 && Math.abs(p + b - h) <= Math.max(1, b * 0.05)) return h
-  if (m > 0 && b > 0) {
-    const expected = m * b
-    return Math.abs(p - expected) <= Math.abs(h - expected) ? p : h
-  }
-  // House is source of truth when both look like full payouts.
-  return h
-}
-
-function findPendingRowForHouseReconcile(
-  prev,
-  { betAmount, parsedWin, payoutMultiplier, signature, now, sessionStartAt }
-) {
-  // 1) Prefer newest unreconciled stop-on-bonus row (Hacksaw: otherwise FIFO steals settlement → duplicate wins).
-  let bonusIdx = -1
-  let bonusAt = -Infinity
-  for (let i = 0; i < prev.length; i++) {
-    const row = prev[i]
-    if (sessionStartAt && (row?.addedAt ?? 0) < sessionStartAt) continue
-    if (!row?.stoppedBonus) continue
-    // Noch nicht geöffneter Bonus kann bei Stake nicht abgerechnet sein (Runde offen). Ohne diese Sperre
-    // „klaut“ die verspätete House-Bet des VORHERIGEN Spins die Bonus-Zeile (Hushbough: Open + Bet-ID weg).
-    if (row?.awaitOpenBeforeSettle && !row?.bonusOpenedAt) continue
-    if (!PENDING_HOUSE_RECONCILE_SOURCES.has(normalizeBetHistorySource(row?.source))) continue
-    if (row?.houseBetReconciled) continue
-    if ((now - Number(row?.addedAt || 0)) > STOPPED_BONUS_RECONCILE_WINDOW_MS) continue
-    const at = Number(row?.addedAt) || 0
-    if (at >= bonusAt) {
-      bonusAt = at
-      bonusIdx = i
-    }
-  }
-  if (bonusIdx >= 0) return bonusIdx
-
-  const houseMultiRaw = Number(payoutMultiplier)
-  const houseMulti =
-    Number.isFinite(houseMultiRaw) && houseMultiRaw >= 0
-      ? houseMultiRaw
-      : betAmount > 0 && parsedWin >= 0
-        ? parsedWin / betAmount
-        : NaN
-
-  // 2) Match open placeBet by multi (+ soft stake). Prevents house wins painting onto older 0×
-  //    pending rows while the real win placeBet still shows → brief double win on chart/stats.
-  let bestIdx = -1
-  let bestScore = -Infinity
-  for (let i = 0; i < prev.length; i++) {
-    const row = prev[i]
-    if (sessionStartAt && (row?.addedAt ?? 0) < sessionStartAt) continue
-    if (!PENDING_HOUSE_RECONCILE_SOURCES.has(normalizeBetHistorySource(row?.source))) continue
-    if (row?.houseBetReconciled) continue
-    if (row?.stoppedBonus) continue
-    const age = now - Number(row?.addedAt || 0)
-    if (age > FALLBACK_RECONCILE_WINDOW_MS) continue
-
-    const rowBet = Number(row?.betAmount) || 0
-    const rowWin = Number(row?.stoppedBonus ? 0 : row?.winAmount) || 0
-    if (rowBet <= 0) continue
-    if (betAmount > 0) {
-      const tol = Math.max(1, Math.max(rowBet, betAmount) * 0.55)
-      if (Math.abs(rowBet - betAmount) > tol) continue
-    }
-    const rowMulti = rowWin / rowBet
-    if (!Number.isFinite(rowMulti) || rowMulti < 0) continue
-
-    let multiScore = 0.5
-    if (Number.isFinite(houseMulti)) {
-      const rel = Math.abs(houseMulti - rowMulti) / Math.max(houseMulti, rowMulti, 1e-9)
-      const abs = Math.abs(houseMulti - rowMulti)
-      if (rel > 0.08 && abs > 0.15) continue
-      multiScore = 1 - Math.min(1, rel)
-    }
-    // Better multi first; among equals prefer oldest (FIFO for identical 0×).
-    const score = multiScore * 1_000_000 + age
-    if (score > bestScore) {
-      bestScore = score
-      bestIdx = i
-    }
-  }
-  if (bestIdx >= 0) return bestIdx
-
-  // 3) FIFO fallback when multi unknown / no multi match.
-  let fifoIdx = -1
-  let fifoAt = Infinity
-  for (let i = 0; i < prev.length; i++) {
-    const row = prev[i]
-    if (sessionStartAt && (row?.addedAt ?? 0) < sessionStartAt) continue
-    if (!PENDING_HOUSE_RECONCILE_SOURCES.has(normalizeBetHistorySource(row?.source))) continue
-    if (row?.houseBetReconciled) continue
-    if (row?.stoppedBonus) continue
-    if ((now - Number(row?.addedAt || 0)) > FALLBACK_RECONCILE_WINDOW_MS) continue
-    const at = Number(row?.addedAt) || 0
-    if (at < fifoAt) {
-      fifoAt = at
-      fifoIdx = i
-    }
-  }
-  if (fifoIdx >= 0) return fifoIdx
-
-  for (let i = prev.length - 1; i >= 0; i--) {
-    const row = prev[i]
-    if ((now - Number(row?.addedAt || 0)) > FALLBACK_RECONCILE_WINDOW_MS) break
-    if (!PENDING_HOUSE_RECONCILE_SOURCES.has(normalizeBetHistorySource(row?.source))) continue
-    if (row?.houseBetReconciled) continue
-    const rowCurr = betHistoryCurrencyKey(row?.currencyCode || 'usd')
-    const rowSig = `${rowCurr}|${Number(row?.betAmount) || 0}|${Number(row?.winAmount) || 0}|${row?.isBonus ? 1 : 0}`
-    if (rowSig === signature) return i
-  }
-  return -1
-}
 
 function formatTargetMultiLabel(n) {
   const x = Number(n)
@@ -1232,26 +1098,23 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
           const placeWin = Number(clone[pendingIdx]?.stoppedBonus ? 0 : clone[pendingIdx]?.winAmount) || 0
           const houseWin = Number(parsed.winAmount ?? parsedWin) || 0
           // House/Stake history is source of truth, but avoid net+gross double vs placeBet.
-          const placeBetMinor = Math.max(Number(clone[pendingIdx]?.betAmount) || 0, 0)
-          let settledBet = parsedBet > 0 ? parsedBet : placeBetMinor
-          // Guard: poisoned house major→minor (1 SC read as 1¢) vs placeBet 100¢.
-          if (
-            placeBetMinor > 0 &&
-            parsedBet > 0 &&
-            isGoldCoinCurrency(apiCurr || clone[pendingIdx]?.currencyCode || effectiveTarget) &&
-            placeBetMinor >= parsedBet * 50 &&
-            placeBetMinor <= parsedBet * 150
-          ) {
-            settledBet = placeBetMinor
-          }
-          const settledWin = resolveReconcileWin(
+          // Stake Engine: RGS-placeBet bleibt maßgeblich (House liefert nur die Share-ID).
+          const { bet: settledBet, win: settledWin, fromPlaceBet } = settleHouseReconcileAmounts({
+            stakeEngine: isStakeEngineSlot({ providerId: effectiveProviderId, slug: slot.slug }),
+            wasStoppedBonus,
+            placeBet: clone[pendingIdx]?.betAmount,
             placeWin,
+            houseBet: parsedBet,
             houseWin,
-            settledBet,
-            parsed?.payoutMultiplier
-          )
+            payoutMultiplier: parsed?.payoutMultiplier,
+            goldCoin: isGoldCoinCurrency(apiCurr || clone[pendingIdx]?.currencyCode || effectiveTarget),
+          })
           const settledCurr = betHistoryCurrencyKey(
-            apiCurr || clone[pendingIdx]?.currencyCode || effectiveTarget || 'usd'
+            (fromPlaceBet ? clone[pendingIdx]?.currencyCode : null) ||
+              apiCurr ||
+              clone[pendingIdx]?.currencyCode ||
+              effectiveTarget ||
+              'usd'
           )
           const settledWinUsd = convertMinorToUsdMajor(settledWin, settledCurr, currencyRates)
           const settledBetUsd = convertMinorToUsdMajor(settledBet, settledCurr, currencyRates)
