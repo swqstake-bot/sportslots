@@ -1,4 +1,9 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.347': [
+    '🐛 Slots: „Extra“ bei Pop Up Atlas (Swaq Studios) spielt jetzt wirklich den PULL-TAB-Modus (3× Einsatz). Vorher kannte der Bot den Modus nicht und setzte stattdessen einen normalen Spin mit 5-fachem Einsatz',
+    '🐛 Gleicher Fix für die anderen Swaq-Studios-Spiele: Hushbough (THREADCALL, 3×), Arkaforge (Feature Spins, 20×) und Dead After Dark (EXTRA_PLAY, 3×). Modi mit Namen wie EXTRA_PLAY werden auch bei anderen Stake-Engine-Studios erkannt',
+    '🛡️ Stake-Engine-Slots ohne Extra-Bet-Modus: „Extra“ spielt dort einen normalen Spin zum eingestellten Einsatz statt eines 5×-Spins, die Statistik zählt den normalen Einsatz',
+  ],
   '1.0.346': [
     '🐛 Slot-Statistik: Bei kleinen Einsätzen (z. B. 0,02 bei Pop Up Atlas) wurden viele kleine Gewinne doppelt gezählt. Ein 0,8×- oder 1,2×-Gewinn wird auf 2 Cent gerundet, die Stake-Abrechnung fand dadurch ihren eigenen Spin nicht und schrieb den Gewinn zusätzlich auf einen verlorenen Spin. Net, ROI, Total Won und die Kurve zeigten so Profit, obwohl das Guthaben sank',
     '🐛 Stake-Engine-Slots (Swaq Studios u. a.): Einsatz und Gewinn kommen jetzt immer direkt aus der Spielrunde, die Stake-Abrechnung liefert nur noch die Bet-ID. Ausnahme: gestoppte Boni, deren Gewinn erst nach dem Ausspielen feststeht. Bereits gezählte Spins einer laufenden Session bleiben falsch, bitte Session neu starten',

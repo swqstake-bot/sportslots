@@ -48,6 +48,8 @@ export function getExtraBetMultiplier(slotSlug) {
 
 export function getEffectiveBetAmount(baseBet, extraBet, slotSlug = null, session = null) {
   if (!extraBet) return baseBet
+  // Provider meldet „kein Extra Bet“ (Stake Engine ohne Modus, BGaming ohne buy_chance) → es wird normal gespielt.
+  if (session && session.supportsExtraBet === false) return baseBet
   const fromSession = Number(session?.extraBetMultiplier)
   if (Number.isFinite(fromSession) && fromSession > 0) return baseBet * fromSession
   const pid = String(session?.__catalogProviderId || session?.providerId || '').toLowerCase()

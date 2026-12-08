@@ -209,6 +209,10 @@ function isStakeEngineNonPrimaryPlayModeName(name) {
     n === 'superante' ||
     n === 'extra' ||
     n === 'extrachance' ||
+    n === 'extraplay' ||
+    n === 'pulltab' ||
+    n === 'threadcall' ||
+    n === 'featurespins' ||
     n === 'bonus' ||
     n === 'freespin' ||
     n === 'freespins' ||
@@ -219,8 +223,14 @@ function isStakeEngineNonPrimaryPlayModeName(name) {
   )
 }
 
-function parseStakeEngineGameModes(configData) {
-  const raw = Array.isArray(configData?.gameModes) ? configData.gameModes : []
+export function parseStakeEngineGameModes(configData) {
+  const src = configData?.gameModes
+  // RGS config: Array `{ mode, costMultiplier }` oder Map `{ pulltab: { costMultiplier: 3 } }` (Pop Up Atlas RgsSession).
+  const raw = Array.isArray(src)
+    ? src
+    : src && typeof src === 'object'
+      ? Object.entries(src).map(([mode, v]) => ({ ...(v && typeof v === 'object' ? v : {}), mode }))
+      : []
   return raw
     .map((m) => {
       if (typeof m === 'string') return { mode: m.trim(), cost: NaN }
@@ -235,7 +245,17 @@ function parseStakeEngineGameModes(configData) {
 /** Basic Ante / Extra Chance (not Super Ante). */
 function isStakeEngineBasicAnteModeName(name) {
   const n = String(name || '').toLowerCase().replace(/[_-]/g, '')
-  return n === 'ante' || n === 'extra' || n === 'extrachance' || n === 'antebet'
+  return (
+    n === 'ante' ||
+    n === 'extra' ||
+    n === 'extrachance' ||
+    n === 'antebet' ||
+    // Swaq Studios: Dead After Dark „EXTRA_PLAY“, Pop Up Atlas „pulltab“, Hushbough „threadcall“ (je 3×)
+    n === 'extraplay' ||
+    n === 'pulltab' ||
+    n === 'threadcall' ||
+    n === 'featurespins'
+  )
 }
 
 /** Super Ante (Luxury Chad HAR: mode "ante2", 15×). */
@@ -291,11 +311,60 @@ function isMetaGamingSlug(slotSlug) {
   return slug.startsWith('meta-gaming-') || slug.startsWith('metagaming-')
 }
 
-function isMetaGamingProvider(session, options) {
-  const pid = String(
-    options?.providerId || session?.providerId || session?.__catalogProviderId || session?.__resolvedProviderImplId || ''
-  ).toLowerCase()
-  return pid === 'meta-gaming' || pid === 'metagaming'
+function isSwaqStudiosSlug(slotSlug) {
+  const slug = String(slotSlug || '').toLowerCase()
+  return slug.startsWith('swaqstudios-') || slug.startsWith('swaq-studios-') || slug.startsWith('swaq-')
+}
+
+/**
+ * Swaq Studios (Stake Engine): Extra-Bet-Modus je Spiel aus `math/publish_files/index.json`.
+ * Die RGS-Doku garantiert kein `config.gameModes` in authenticate — ohne diese Tabelle spielte
+ * „Extra“ einen normalen BASE-Spin mit 5× Einsatz statt des Feature-Modus.
+ * RGS-Play: `{ mode, amount: Basiseinsatz }`, die RGS bucht Basis × cost.
+ */
+const SWAQ_STUDIOS_EXTRA_BET_MODES = [
+  { match: 'atlas', mode: 'pulltab', cost: 3 }, // Pop Up Atlas: PULL TAB
+  { match: 'hushbough', mode: 'threadcall', cost: 3 }, // THREADCALL (Feature Spins)
+  { match: 'arkaforge', mode: 'feature', cost: 20 }, // Feature Spins 20×
+  { match: 'dead-after-dark', mode: 'EXTRA_PLAY', cost: 3 },
+]
+
+function swaqStudiosExtraBetForSlug(slotSlug) {
+  if (!isSwaqStudiosSlug(slotSlug)) return null
+  const slug = String(slotSlug || '').toLowerCase()
+  const hit = SWAQ_STUDIOS_EXTRA_BET_MODES.find((e) => slug.includes(e.match))
+  return hit ? { mode: hit.mode, cost: hit.cost } : null
+}
+
+/**
+ * Extra-Bet-/Ante-Modus einer Session: zuerst `config.gameModes`, dann Slot-Tabellen.
+ * @returns {{ mode: string, costMultiplier: number|null } | null}
+ */
+export function resolveStakeEngineExtraBetMode(gameModes, slotSlug, providerId = null) {
+  const modes = Array.isArray(gameModes) ? gameModes : []
+  const fromModes = findStakeEngineAnteGameMode(modes)
+  if (fromModes?.mode) {
+    const cost = Number(fromModes.cost)
+    return { mode: fromModes.mode, costMultiplier: Number.isFinite(cost) && cost > 0 ? cost : null }
+  }
+  const slug = String(slotSlug || '').toLowerCase()
+  const swaq = swaqStudiosExtraBetForSlug(slug)
+  if (swaq) {
+    // Exakte Schreibweise/Kosten aus der RGS-Config, falls dort gelistet.
+    const listed = modes.find((m) => String(m?.mode || '').toLowerCase() === swaq.mode.toLowerCase())
+    const listedCost = Number(listed?.cost)
+    return {
+      mode: listed?.mode || swaq.mode,
+      costMultiplier: Number.isFinite(listedCost) && listedCost > 0 ? listedCost : swaq.cost,
+    }
+  }
+  if (isLuxuryChadSlug(slug)) return { mode: 'ante2', costMultiplier: 15 }
+  if (slug.startsWith('paperclip-')) return { mode: 'ANTE', costMultiplier: 3 }
+  const pid = String(providerId || '').toLowerCase()
+  if (isMetaGamingSlug(slug) || pid === 'meta-gaming' || pid === 'metagaming') {
+    return { mode: 'ante', costMultiplier: 3 }
+  }
+  return null
 }
 
 /**
@@ -312,21 +381,8 @@ function resolveStakeEngineAntePlay(session, extraBet, slotSlug) {
       costMultiplier: Number.isFinite(cost) && cost > 0 ? cost : null,
     }
   }
-  const fromModes = findStakeEngineAnteGameMode(session?.gameModes)
-  if (fromModes?.mode) {
-    const cost = Number(fromModes.cost)
-    return {
-      mode: fromModes.mode,
-      costMultiplier: Number.isFinite(cost) && cost > 0 ? cost : null,
-    }
-  }
-  const slug = String(slotSlug || '').toLowerCase()
-  if (isLuxuryChadSlug(slug)) return { mode: 'ante2', costMultiplier: 15 }
-  if (slug.startsWith('paperclip-')) return { mode: 'ANTE', costMultiplier: 3 }
-  if (isMetaGamingSlug(slug) || isMetaGamingProvider(session, null)) {
-    return { mode: 'ante', costMultiplier: 3 }
-  }
-  return null
+  const pid = session?.providerId || session?.__catalogProviderId || session?.__resolvedProviderImplId || null
+  return resolveStakeEngineExtraBetMode(session?.gameModes, slotSlug || session?.slotSlug, pid)
 }
 
 /**
@@ -605,7 +661,7 @@ export async function startSession(accessToken, slotSlug, sourceCurrency, target
   const configData = authData?.config || {}
   const playMode = pickStakeEnginePlayMode(configData, slotSlug)
   const gameModes = parseStakeEngineGameModes(configData)
-  const anteMode = findStakeEngineAnteGameMode(gameModes)
+  const extraBetPlay = resolveStakeEngineExtraBetMode(gameModes, slotSlug, opts?.providerId)
   const catalogPid = String(opts?.providerId || '').toLowerCase()
   const metaGaming = isMetaGamingSlug(slotSlug) || catalogPid === 'meta-gaming' || catalogPid === 'metagaming'
   const luxuryChad = isLuxuryChadSlug(slotSlug)
@@ -658,19 +714,12 @@ export async function startSession(accessToken, slotSlug, sourceCurrency, target
     slotSlug: slotSlug || '',
     playMode,
     gameModes,
-    extraBetMode: anteMode?.mode || (metaGaming ? 'ante' : luxuryChad ? 'ante2' : null),
-    extraBetMultiplier: metaGaming
-      ? 3
-      : anteMode && Number.isFinite(anteMode.cost) && anteMode.cost > 0
-        ? anteMode.cost
-        : luxuryChad
-          ? 15
-          : null,
-    supportsExtraBet:
-      Boolean(anteMode?.mode) ||
-      metaGaming ||
-      luxuryChad ||
-      String(slotSlug || '').toLowerCase().startsWith('paperclip-'),
+    extraBetMode: extraBetPlay?.mode || null,
+    extraBetMultiplier: extraBetPlay
+      ? extraBetPlay.costMultiplier
+      : 1,
+    /** false → „Extra“ spielt einen normalen Spin (kein 5×-BASE-Spin mehr), Statistik zählt 1×. */
+    supportsExtraBet: Boolean(extraBetPlay?.mode),
     omitPlayCurrency,
     playPayload: stakeEnginePlayPayload(playMode, slotSlug),
     /** Wenn die Session-Config-URL eine Stake-Spiel-UUID enthält — sonst über Slot `stakeGameId` aus Kurator. */
@@ -706,12 +755,31 @@ function lastWinMinorFromRoundEvents(round) {
   return null
 }
 
+const warnedNoExtraBetSlugs = new Set()
+function warnStakeEngineExtraBetUnsupported(slotSlug) {
+  const key = String(slotSlug || '')
+  if (warnedNoExtraBetSlugs.has(key)) return
+  warnedNoExtraBetSlugs.add(key)
+  logApiCall({
+    type: 'stakeEngine/extraBet',
+    endpoint: 'placeBet',
+    request: { slotSlug: key },
+    response: null,
+    error: 'Kein Extra-Bet-Modus bekannt – normaler Spin',
+    durationMs: null,
+  })
+}
+
 export async function placeBet(session, betAmount, extraBet, autoplay = false, options = {}) {
   const slotSlug = (session?.slotSlug || options?.slotSlug || '').toLowerCase()
   const antePlay = resolveStakeEngineAntePlay(session, extraBet, slotSlug)
+  // Stake Engine kennt Extra Bet nur als eigenen Modus (Basis-Betrag, RGS bucht × cost).
+  // Ohne bekannten Modus früher: BASE-Spin mit 5× Betrag — das ist kein Extra Bet. Jetzt normaler Spin.
+  const extraBetIgnored = Boolean(extraBet) && !antePlay
+  if (extraBetIgnored) warnStakeEngineExtraBetUnsupported(slotSlug)
   const effectiveBet = antePlay?.costMultiplier > 0
     ? betAmount * antePlay.costMultiplier
-    : getEffectiveBetAmount(betAmount, extraBet, slotSlug || undefined, session)
+    : getEffectiveBetAmount(betAmount, extraBet && !extraBetIgnored, slotSlug || undefined, session)
   const amountForApi = antePlay ? betAmount : effectiveBet
   // Use wallet math currency (sweeps), not raw RGS code (XEC) — else EU SC bets collapse to min/10c.
   let amount = toStakeEngineAmount(amountForApi, sessionAmountMathCurrency(session))
@@ -1012,6 +1080,8 @@ export async function placeBet(session, betAmount, extraBet, autoplay = false, o
       payoutMultiplierEffective:
         fromPayoutMult > 0 && amount > 0 ? fromPayoutMult / amount : null,
       eventWinMinorLastAwa: awaMinor,
+      playMode: mode,
+      extraBetIgnored,
     },
   }
   return {
