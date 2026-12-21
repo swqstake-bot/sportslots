@@ -36,6 +36,19 @@ describe('resolveStakeEngineExtraBetMode', () => {
     expect(resolveStakeEngineExtraBetMode(modes, 'unknown-studio-slot')).toBeNull()
   })
 
+  it('Paperclip Lazy Santa: SUPER ist Super-Bonus-Buy, nie Extra Bet', () => {
+    const withAnte = parseStakeEngineGameModes({ gameModes: [{ mode: 'BASE' }, { mode: 'ANTE' }, { mode: 'BONUS' }, { mode: 'SUPER' }] })
+    expect(resolveStakeEngineExtraBetMode(withAnte, 'paperclip-lazy-santa')).toEqual({ mode: 'ANTE', costMultiplier: null })
+    const noAnte = parseStakeEngineGameModes({ gameModes: ['BASE', 'BONUS', 'SUPER'] })
+    expect(resolveStakeEngineExtraBetMode(noAnte, 'paperclip-lazy-santa')).toEqual({ mode: 'ANTE', costMultiplier: 3 })
+    expect(resolveStakeEngineExtraBetMode(noAnte, 'unknown-studio-slot')).toBeNull()
+  })
+
+  it('Ante-Name mit Bonus-Buy-Kosten wird übersprungen', () => {
+    const modes = parseStakeEngineGameModes({ gameModes: [{ mode: 'ante', cost: 3 }, { mode: 'superante', cost: 200 }] })
+    expect(resolveStakeEngineExtraBetMode(modes, 'x')).toEqual({ mode: 'ante', costMultiplier: 3 })
+  })
+
   it('bestehende Fälle bleiben', () => {
     expect(resolveStakeEngineExtraBetMode([], 'axisframegaming-luxury-chad')).toEqual({ mode: 'ante2', costMultiplier: 15 })
     expect(resolveStakeEngineExtraBetMode([], 'paperclip-foo')).toEqual({ mode: 'ANTE', costMultiplier: 3 })

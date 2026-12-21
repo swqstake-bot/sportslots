@@ -1,4 +1,8 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.348': [
+    '🐛 Slots: „Extra“ bei Paperclip Lazy Santa kaufte statt des Ante-Spins den Super-Bonus. Der Bot hielt den Modus „SUPER“ für eine Super-Ante. Jetzt spielt „Extra“ dort den ANTE-Modus (3× Einsatz)',
+    '🛡️ Stake Engine allgemein: Ein Modus, der mehr als 25× kostet, wird nie mehr als Extra Bet genommen, damit „Extra“ keinen Bonus-Buy auslösen kann',
+  ],
   '1.0.347': [
     '🐛 Slots: „Extra“ bei Pop Up Atlas (Swaq Studios) spielt jetzt wirklich den PULL-TAB-Modus (3× Einsatz). Vorher kannte der Bot den Modus nicht und setzte stattdessen einen normalen Spin mit 5-fachem Einsatz',
     '🐛 Gleicher Fix für die anderen Swaq-Studios-Spiele: Hushbough (THREADCALL, 3×), Arkaforge (Feature Spins, 20×) und Dead After Dark (EXTRA_PLAY, 3×). Modi mit Namen wie EXTRA_PLAY werden auch bei anderen Stake-Engine-Studios erkannt',

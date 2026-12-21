@@ -258,18 +258,25 @@ function isStakeEngineBasicAnteModeName(name) {
   )
 }
 
-/** Super Ante (Luxury Chad HAR: mode "ante2", 15×). */
+/**
+ * Super Ante (Luxury Chad HAR: mode "ante2", 15×).
+ * Nicht „SUPER“: bei Paperclip (Lazy Santa) ist das der Super-Bonus-Buy.
+ */
 function isStakeEngineSuperAnteModeName(name) {
   const n = String(name || '').toLowerCase().replace(/[_-]/g, '')
   return (
     n === 'ante2' ||
     n === 'ante3' ||
     n === 'superante' ||
-    n === 'super' ||
-    n === 'superbet' ||
     n === 'antebet2'
   )
 }
+
+/**
+ * Extra Bet / Ante kostet bei Stake Engine höchstens ~20× (Arkaforge Feature Spins).
+ * Ein Modus mit bekannten Kosten darüber ist ein Bonus-Buy und nie Extra Bet.
+ */
+const STAKE_ENGINE_EXTRA_BET_MAX_COST = 25
 
 function isStakeEngineAnteModeName(name) {
   return isStakeEngineBasicAnteModeName(name) || isStakeEngineSuperAnteModeName(name)
@@ -291,6 +298,7 @@ function findStakeEngineAnteGameMode(modes) {
     const rank = stakeEngineAnteModeRank(m?.mode)
     if (rank <= 0) continue
     const cost = Number(m?.cost)
+    if (Number.isFinite(cost) && cost > STAKE_ENGINE_EXTRA_BET_MAX_COST) continue
     const costScore = Number.isFinite(cost) && cost > 0 ? cost : 0
     if (rank > bestRank || (rank === bestRank && costScore > bestCost)) {
       best = m
