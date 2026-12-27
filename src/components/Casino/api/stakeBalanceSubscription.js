@@ -50,15 +50,6 @@ const HOUSEBETS_SUBSCRIPTION = `
           updatedAt
           currency
         }
-        ... on EvolutionBet {
-          id
-          active
-          payoutMultiplier
-          amount
-          payout
-          createdAt
-          currency
-        }
         ... on MultiplayerCrashBet {
           id
           active
@@ -157,7 +148,6 @@ const HOUSE_BETS_ALLOWED_TYPEN = new Set([
   'CasinoBet',
   'SoftswissBet',
   'ThirdPartyBet',
-  'EvolutionBet',
   'MultiplayerCrashBet',
   'MultiplayerSlideBet',
   'RacingBet',

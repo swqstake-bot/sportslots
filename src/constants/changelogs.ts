@@ -1,4 +1,7 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.352': [
+    '🐛 Stake hat den Wett-Typ „EvolutionBet“ aus seiner Schnittstelle entfernt, dadurch schlugen vier Abfragen komplett fehl. Wieder da: Weekly-Wrapped-Rangliste, Ranglisten in den Promotions, Bet-Details im Forum-Check und die Live-Abrechnung von Stake (Bet-IDs in der Slot-Historie)',
+  ],
   '1.0.351': [
     '🐛 Pragmatic-Slots starten wieder (u. a. Power of Merlin): Pragmatic liefert Spiel-Link und Startseite in einem neuen Format. Der Bot fand darin den Spielnamen nicht und brach mit „Game-URL konnte nicht aufgelöst werden“ ab',
   ],

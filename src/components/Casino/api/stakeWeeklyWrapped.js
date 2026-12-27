@@ -48,9 +48,6 @@ const LEADERBOARD_BET_USER_FRAGMENT = `
           ... on ThirdPartyBet {
             user { name }
           }
-          ... on EvolutionBet {
-            user { name preferenceHideBets }
-          }
           ... on MultiplayerCrashBet {
             user { name preferenceHideBets }
           }

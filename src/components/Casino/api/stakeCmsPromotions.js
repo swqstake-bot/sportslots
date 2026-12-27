@@ -44,7 +44,6 @@ const PROMO_GAME_LEADERBOARDS_QUERY = `query PromoGameLeaderboards($slug: String
           ... on CasinoBet { user { name preferenceHideBets } }
           ... on SoftswissBet { user { name preferenceHideBets } }
           ... on ThirdPartyBet { user { name } }
-          ... on EvolutionBet { user { name preferenceHideBets } }
         }
       }
     }
@@ -59,7 +58,6 @@ const PROMO_GAME_LEADERBOARDS_QUERY = `query PromoGameLeaderboards($slug: String
           ... on CasinoBet { user { name preferenceHideBets } }
           ... on SoftswissBet { user { name preferenceHideBets } }
           ... on ThirdPartyBet { user { name } }
-          ... on EvolutionBet { user { name preferenceHideBets } }
         }
       }
     }

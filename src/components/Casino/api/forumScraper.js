@@ -9,14 +9,14 @@ import { fetchAllRateLimited, isRateLimitMessage } from '../utils/rateLimitedFet
 import { isForumChallengeHtml } from '../utils/forumChallenge'
 import { extractBetIds, findUnrecognizedBetIds } from '../utils/forumBetIds'
 
-/** Alle Wett-Typen — fehlende Fragmente ergaben „Unknown“ mit 0.00x. EvolutionBet kennt kein updatedAt. */
+/**
+ * Alle Wett-Typen — fehlende Fragmente ergaben „Unknown“ mit 0.00x.
+ * EvolutionBet gibt es im Stake-Schema seit Dezember 2026 nicht mehr; ein unbekannter Typ lässt die ganze Abfrage scheitern.
+ */
 const BET_FIELDS = 'payoutMultiplier amount payout currency user { name __typename } __typename'
-const BET_FRAGMENTS = [
-  ...['CasinoBet', 'ThirdPartyBet', 'SoftswissBet', 'MultiplayerCrashBet', 'MultiplayerSlideBet'].map(
-    (t) => `... on ${t} { ${BET_FIELDS} updatedAt }`
-  ),
-  `... on EvolutionBet { ${BET_FIELDS} createdAt }`,
-].join('\n            ')
+const BET_FRAGMENTS = ['CasinoBet', 'ThirdPartyBet', 'SoftswissBet', 'MultiplayerCrashBet', 'MultiplayerSlideBet']
+  .map((t) => `... on ${t} { ${BET_FIELDS} updatedAt }`)
+  .join('\n            ')
 
 /** REST Bet-Preview (docs.stake.com) – Fallback wenn GraphQL scheitert */
 async function fetchBetPreviewRest(iid, sessionToken) {
