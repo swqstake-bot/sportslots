@@ -1,4 +1,8 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.350': [
+    '✨ Power of Merlin Megaways (Pragmatic): Trifft ein normaler Spin den Bonus, kann der Bot die Freispiele jetzt selbst hochgamblen (10 → 14 → 18 → 22 → 26 → 30). In den Slots unter „Gamble FS to“ das Ziel wählen, im Bonus Hunt „Gamble“ anhaken und das Ziel bei „Merlin FS to“ einstellen. Standard ist aus, dann nimmt der Bot wie bisher die 10 Freispiele',
+    '⚠️ Ein verlorener Gamble kostet den ganzen Bonus. Von 10 auf 30 schaffen es laut den Chancen im Spiel nur rund 20 %. Nach einem verlorenen Gamble dreht der Bot weiter, bei Erfolg stoppt er wie bei jedem Bonus',
+  ],
   '1.0.349': [
     '🐛 Hacksaw startet wieder (Promo Hunt, Challenge Hunter, Bonus Hunt, Slots): Hacksaw ist am 24.12. auf einen neuen Server umgezogen, den der eingebaute Proxy der App nicht kannte und mit „proxy-request … Invalid url“ blockierte. Künftige Serverwechsel dieser Art werden automatisch erlaubt',
   ],

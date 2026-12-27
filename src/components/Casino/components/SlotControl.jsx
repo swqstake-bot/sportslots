@@ -9,6 +9,14 @@ import { useUserStore } from '../../../store/userStore'
 import { useStakeSiteStore } from '../../../store/stakeSiteStore'
 import { getEffectiveBetAmount } from '../constants/bet'
 import { parseBetResponse } from '../utils/parseBetResponse'
+import {
+  FS_GAMBLE_TARGETS,
+  describeFsGamble,
+  loadFsGambleTarget,
+  normalizeFsGambleTarget,
+  saveFsGambleTarget,
+  supportsFsGamble,
+} from '../utils/pragmaticFsGamble'
 import { formatBetLabel, formatAmount, toUnits, toMinor } from '../utils/formatAmount'
 import { convertMinorToUsdMajor } from '../utils/monetaryContract'
 import { isGoldCoinCurrency } from '../utils/currencyMeta'
@@ -329,6 +337,14 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
   const [autospinDelayMs, setAutospinDelayMs] = useState(0)
   const [autospinStopOnBonus, setAutospinStopOnBonus] = useState(true)
   const [autospinMinScatter, setAutospinMinScatter] = useState(0) // 0=Jeder Bonus, 3/4/5=nur mind. X Scatter
+  /** Power of Merlin: Freispiele vor dem Bonus bis zu dieser Anzahl gamblen (0 = aus). */
+  const [fsGambleTarget, setFsGambleTarget] = useState(loadFsGambleTarget)
+  const fsGambleSupported = supportsFsGamble({ slug: slot?.slug })
+  const changeFsGambleTarget = (value) => {
+    const next = normalizeFsGambleTarget(value)
+    setFsGambleTarget(next)
+    saveFsGambleTarget(next)
+  }
   const [autospinStopOnMulti, setAutospinStopOnMulti] = useState(false)
   /** Multi-Stopp nur, wenn effektiver Einsatz ~0,10 USD (9–11 USD-Cent); sonst weiterdrehen bis Ziel-Multi bei $0,10 */
   const [autospinStopMultiOnlyAt010Usd, setAutospinStopMultiOnlyAt010Usd] = useState(true)
@@ -1673,9 +1689,13 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
         setSession(currentSession)
         spinsSinceRefreshRef.current = 0
       }
-      const result = await provider.placeBet(currentSession, betAmount, extraBet, false, { slotSlug: slot.slug })
+      const result = await provider.placeBet(currentSession, betAmount, extraBet, false, {
+        slotSlug: slot.slug,
+        ...(fsGambleSupported ? { fsGambleTarget } : {}),
+      })
       const { data, nextSeq, session: updatedSession } = result
       setLastResult(data)
+      if (data?._pragmatic?.fsGamble) setProviderWarning(describeFsGamble(data._pragmatic.fsGamble))
       spinsSinceRefreshRef.current += 1
       updateStatsFromResult(data, betAmount, extraBet)
       setSession((prev) => (updatedSession ? updatedSession : prev ? { ...prev, seq: nextSeq } : null))
@@ -1799,6 +1819,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
         const placeBetOpts = {
           slotSlug: slot.slug,
           fastPath: true,
+          ...(fsGambleSupported ? { fsGambleTarget } : {}),
           ...(autospinStopOnBonus ? { skipContinueOnBonus: true } : {}),
           ...(isNolimit && autospinStopOnBonus ? { stopOnBonus: true } : {}),
           ...(autospinStopOnBonus && autospinMinScatter >= 1
@@ -1808,6 +1829,8 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
         const result = await provider.placeBet(currentSession, betAmount, extraBet, false, placeBetOpts)
         const { data, nextSeq, session: updatedSession } = result
         lastAutospinData = data
+        const fsGamble = data?._pragmatic?.fsGamble
+        if (fsGamble) setProviderWarning(`Spin ${spinsDone + 1}: ${describeFsGamble(fsGamble)}`)
         currentSession = updatedSession || { ...currentSession, seq: nextSeq }
         sessionRef.current = currentSession
         spinsSinceRefresh += 1
@@ -2093,6 +2116,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
       autospinDelayMs,
       autospinStopOnBonus,
       autospinMinScatter,
+      ...(fsGambleSupported ? { fsGambleTarget } : {}),
       autospinStopOnMulti,
       autospinStopMultiOnlyAt010Usd,
       autospinStopMultiplier,
@@ -2144,6 +2168,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
     }
     if (s.autospinStopOnBonus != null) setAutospinStopOnBonus(!!s.autospinStopOnBonus)
     if (s.autospinMinScatter != null) setAutospinMinScatter(s.autospinMinScatter)
+    if (s.fsGambleTarget != null) changeFsGambleTarget(s.fsGambleTarget)
     if (s.autospinStopOnMulti != null) setAutospinStopOnMulti(!!s.autospinStopOnMulti)
     if (s.autospinStopMultiOnlyAt010Usd != null) setAutospinStopMultiOnlyAt010Usd(!!s.autospinStopMultiOnlyAt010Usd)
     if (s.autospinStopMultiplier != null) setAutospinStopMultiplier(s.autospinStopMultiplier)
@@ -2181,7 +2206,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
     getSettings,
     applySettings,
     getWorkbenchSession: buildWorkbenchSessionPayload,
-  }), [accessToken, slot.slug, effectiveSource, effectiveTarget, provider, betLevels, baseBetLevels, session?.betLevels, sourceCurrency, targetCurrency, betAmount, extraBet, autospinCount, autospinDelayMs, autospinStopOnBonus, autospinMinScatter, autospinStopOnMulti, autospinStopMultiOnlyAt010Usd, autospinStopMultiplier, autospinStopOnWin, autospinStopOnLoss, autospinStopOnStreak, autospinStopStreakCount, autospinStopStreakType, sessionRefreshSpins, seedChangeAfterSpins, seedChangeOnMultiplier, seedChangeAfterWins, seedChangeAfterLosses, seedChangeAfterWinStreak, seedChangeAfterLossStreak, seedResetOnLoss, rgsClientSeed, buildWorkbenchSessionPayload])
+  }), [accessToken, slot.slug, effectiveSource, effectiveTarget, provider, betLevels, baseBetLevels, session?.betLevels, sourceCurrency, targetCurrency, betAmount, extraBet, autospinCount, autospinDelayMs, autospinStopOnBonus, autospinMinScatter, fsGambleTarget, autospinStopOnMulti, autospinStopMultiOnlyAt010Usd, autospinStopMultiplier, autospinStopOnWin, autospinStopOnLoss, autospinStopOnStreak, autospinStopStreakCount, autospinStopStreakType, sessionRefreshSpins, seedChangeAfterSpins, seedChangeOnMultiplier, seedChangeAfterWins, seedChangeAfterLosses, seedChangeAfterWinStreak, seedChangeAfterLossStreak, seedResetOnLoss, rgsClientSeed, buildWorkbenchSessionPayload])
 
   if (!provider) {
     return (
@@ -2349,6 +2374,23 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
             <input type="checkbox" checked={autospinStopOnBonus} onChange={(e) => setAutospinStopOnBonus(e.target.checked)} style={STYLES.checkbox} />
             On bonus
           </label>
+          {fsGambleSupported && (
+            <label
+              style={{ ...STYLES.checkboxRow, cursor: 'pointer', fontSize: '0.8rem' }}
+              title="When a bonus hits, gamble the free spins up to this number. Losing a gamble loses the whole bonus: only about 1 in 5 bonuses makes it from 10 to 30."
+            >
+              Gamble FS to
+              <select
+                value={fsGambleTarget}
+                onChange={(e) => changeFsGambleTarget(e.target.value)}
+                style={{ ...STYLES.select, width: 72, marginLeft: '0.2rem' }}
+                disabled={isAutospinning}
+              >
+                <option value={0}>Off</option>
+                {FS_GAMBLE_TARGETS.map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+          )}
         </div>
         <details style={{ marginTop: '0.35rem', fontSize: '0.8rem' }}>
           <summary style={{ cursor: 'pointer', color: 'var(--text-muted)' }}>Advanced stop options ▾</summary>

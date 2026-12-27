@@ -5,6 +5,7 @@
 import { startThirdPartySession } from '../stake'
 import { logApiCall } from '../../utils/apiLogger'
 import { isZeroDecimalCurrency } from '../../utils/currencyMeta'
+import { normalizeFsGambleTarget, parseFsGambleOffer, readTrailFreeSpins } from '../../utils/pragmaticFsGamble'
 import { normalizeProviderError } from './providerErrors'
 
 const GAME_SERVICE_PATH_V4 = '/gs2c/ge/v4/gameService'
@@ -653,8 +654,10 @@ const BIGBASS_SYMBOL = /bbboom/i
  * Pragmatic: Gesamteinsatz = c × l (Coin-Wert × Linien).
  * c = betAmount / lines
  * Bet-Levels sind immer in Minor (bzw. Währung für Zero-Dec).
+ *
+ * options.fsGambleTarget: Freispiele vor dem Bonus bis zu dieser Anzahl gamblen (0 = sofort nehmen).
  */
-export async function placeBet(session, betAmount, extraBet = false, autoplay = false) {
+export async function placeBet(session, betAmount, extraBet = false, autoplay = false, options = {}) {
   const curr = (session.targetCurrency || 'eur').toLowerCase()
   const isZeroDec = isZeroDecimalCurrency(curr)
 
@@ -685,6 +688,9 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
   let lastData = null
   let lastParsed = null
   let bonusFlowDetected = false
+  const fsGambleTarget = normalizeFsGambleTarget(options?.fsGambleTarget)
+  /** { from, freeSpins, lost } – nur gesetzt, wenn wirklich gegambelt wurde. */
+  let fsGamble = null
 
   const doCollect = async () => {
     const body = {
@@ -817,6 +823,22 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
       await doAction('doFSOption', { ind })
       continue
     }
+    const fsOffer = parseFsGambleOffer(lastParsed.raw, currentSession.symbol)
+    if (fsOffer) {
+      bonusFlowDetected = true
+      const gamble = fsOffer.freeSpins < fsGambleTarget
+      await doAction('doBonus', { ind: String(gamble ? fsOffer.gambleInd : fsOffer.takeInd) })
+      if (gamble) {
+        const freeSpins = readTrailFreeSpins(lastParsed.raw)
+        const lost = freeSpins === 0
+        fsGamble = {
+          from: fsGamble?.from ?? fsOffer.freeSpins,
+          freeSpins: lost ? fsOffer.freeSpins : (freeSpins ?? fsOffer.freeSpins),
+          lost,
+        }
+      }
+      continue
+    }
     if (lastParsed.na === 'b') {
       bonusFlowDetected = true
       const ind = pickBonusInd(lastParsed, currentSession, bonusDecisionMode)
@@ -833,6 +855,9 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
   if (settleGuard >= 60) {
     throw pragmaticError('Pragmatic settle-loop exceeded safety limit.')
   }
+
+  // Gamble verloren: Bonus ist weg, der Spin zählt als normaler Spin (kein Stopp auf Bonus).
+  if (fsGamble?.lost) bonusFlowDetected = false
 
   if (lastParsed.noMoney) throw pragmaticError('Nicht genügend Guthaben.')
   if (lastParsed.systemError) throw pragmaticError('Systemfehler vom Spiel-Server.')
@@ -852,7 +877,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
     statusCode: 0,
     accountBalance: { balance: balanceForParser, currencyCode },
     round: { roundId: lastParsed.rid, status: 'ok', events: [{ awa: winForParser }] },
-    _pragmatic: { raw: lastData, ...lastParsed },
+    _pragmatic: { raw: lastData, ...lastParsed, ...(fsGamble ? { fsGamble } : {}) },
   }
 
   if (bonusFlowDetected || lastParsed.fs || lastParsed.fs_opt || lastParsed.na === 'b') {

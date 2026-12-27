@@ -18,6 +18,7 @@ import { useStakeSiteStore } from '../../../store/stakeSiteStore'
 import { SlotSelectMulti } from './SlotSelectGrouped'
 import SlotSlider from './SlotSlider'
 import { parseBetResponse } from '../utils/parseBetResponse'
+import { FS_GAMBLE_DEFAULT_TARGET, FS_GAMBLE_TARGETS, normalizeFsGambleTarget, supportsFsGamble } from '../utils/pragmaticFsGamble'
 import { startThirdPartySession } from '../api/stake'
 import { isSlotNoExtraBet, addSlotNoExtraBet } from '../utils/slotExtraBetMemory'
 import { loadHasBonusSlugs, toggleHasBonusSlug, removeHasBonusSlug, clearHasBonusSlugs } from '../utils/slotSets'
@@ -102,6 +103,8 @@ export default function BonusHuntControl({
   const [stopOnMultiplier, setStopOnMultiplier] = useState(10)
   const [minScatterForStop, setMinScatterForStop] = useState(0) // 0=Jeder Bonus, 3/4/5=nur mind. X Scatter
   const [gambleOption, setGambleOption] = useState(false) // false=collect, true=gamble
+  /** Nur Power of Merlin: Freispiele bis zu dieser Anzahl gamblen, wenn „Gamble“ an ist. */
+  const [fsGambleTarget, setFsGambleTarget] = useState(FS_GAMBLE_DEFAULT_TARGET)
   const [sessionRefreshSpins, setSessionRefreshSpins] = useState(0)
   const [parallelHuntEnabled, setParallelHuntEnabled] = useState(false)
   const [maxParallelSlots, setMaxParallelSlots] = useState(3)
@@ -172,6 +175,7 @@ export default function BonusHuntControl({
       if (Number.isFinite(Number(parsed?.maxParallelSlots))) setMaxParallelSlots(Math.max(1, Number(parsed.maxParallelSlots)))
       if (Number.isFinite(Number(parsed?.sessionRefreshSpins))) setSessionRefreshSpins(Math.max(0, Number(parsed.sessionRefreshSpins)))
       if (typeof parsed?.autoOpenGame === 'boolean') setAutoOpenGame(parsed.autoOpenGame)
+      if (normalizeFsGambleTarget(parsed?.fsGambleTarget)) setFsGambleTarget(normalizeFsGambleTarget(parsed.fsGambleTarget))
     } catch (_) {}
   }, [])
 
@@ -187,9 +191,10 @@ export default function BonusHuntControl({
         maxParallelSlots,
         sessionRefreshSpins,
         autoOpenGame,
+        fsGambleTarget,
       }))
     } catch (_) {}
-  }, [sourceCurrency, targetCurrency, betAmount, maxSpinsPerSlot, maxLossLimit, parallelHuntEnabled, maxParallelSlots, sessionRefreshSpins, autoOpenGame])
+  }, [sourceCurrency, targetCurrency, betAmount, maxSpinsPerSlot, maxLossLimit, parallelHuntEnabled, maxParallelSlots, sessionRefreshSpins, autoOpenGame, fsGambleTarget])
 
   useEffect(() => {
     function handleClickOutside(event) {
@@ -944,6 +949,7 @@ export default function BonusHuntControl({
             slotSlug: slot.slug,
             skipContinueOnBonus: true,
             gambleOnBonus: gambleOption,
+            ...(gambleOption && supportsFsGamble({ slug: slot.slug }) ? { fsGambleTarget } : {}),
             ...(minScatterForStop >= 1 ? { skipContinueIfBonusMinScatter: minScatterForStop } : {}),
           }
           let result
@@ -1654,6 +1660,17 @@ export default function BonusHuntControl({
               <input type="checkbox" checked={gambleOption} onChange={(e) => setGambleOption(e.target.checked)} disabled={isRunning} />
               Gamble
             </label>
+            {gambleOption && selectedSlots.some((s) => supportsFsGamble({ slug: s.slug })) && (
+              <label
+                style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem' }}
+                title="Power of Merlin: gamble the free spins up to this number. Losing a gamble loses the whole bonus (the hunt continues): only about 1 in 5 bonuses makes it from 10 to 30."
+              >
+                Merlin FS to
+                <select value={fsGambleTarget} onChange={(e) => setFsGambleTarget(Number(e.target.value))} className={styles.select} style={{ width: 64 }} disabled={isRunning}>
+                  {FS_GAMBLE_TARGETS.map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </label>
+            )}
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', cursor: 'pointer' }} title="Run multiple slots in parallel">
               <input type="checkbox" checked={parallelHuntEnabled} onChange={(e) => setParallelHuntEnabled(e.target.checked)} disabled={isRunning} />
               Parallel
