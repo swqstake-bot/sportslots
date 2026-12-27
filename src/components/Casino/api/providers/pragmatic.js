@@ -5,7 +5,12 @@
 import { startThirdPartySession } from '../stake'
 import { logApiCall } from '../../utils/apiLogger'
 import { isZeroDecimalCurrency } from '../../utils/currencyMeta'
-import { normalizeFsGambleTarget, parseFsGambleOffer, readTrailFreeSpins } from '../../utils/pragmaticFsGamble'
+import {
+  countFsGambleScatters,
+  normalizeFsGambleTarget,
+  parseFsGambleOffer,
+  readTrailFreeSpins,
+} from '../../utils/pragmaticFsGamble'
 import { normalizeProviderError } from './providerErrors'
 
 const GAME_SERVICE_PATH_V4 = '/gs2c/ge/v4/gameService'
@@ -302,6 +307,15 @@ function parsePragmaticResponse(text) {
     unlogged: String(text || '').includes('unlogged'),
     raw: text,
   }
+}
+
+/**
+ * Bonus = Bonusspiel (na=b), Freispiele (fs), Freispiel-Auswahl (fs_opt) oder Bonus-Runde (bgid).
+ * rs_c (Tumble/Respin-Zähler, kommt bei jedem Gewinn mit nachfallenden Symbolen) und mo (Geldsymbole)
+ * stehen auch in normalen Spins und sind kein Bonus.
+ */
+function isBonusStep(parsed) {
+  return parsed.na === 'b' || parsed.fs || parsed.fs_opt || !!parsed.bgid
 }
 
 function nextPragmaticCursorValue(raw, step, fallback) {
@@ -718,6 +732,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
   const fsGambleTarget = normalizeFsGambleTarget(options?.fsGambleTarget)
   /** { from, freeSpins, lost } – nur gesetzt, wenn wirklich gegambelt wurde. */
   let fsGamble = null
+  let scatterCount = null
 
   const doCollect = async () => {
     const body = {
@@ -805,12 +820,12 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
   let nextCounter = nextPragmaticCursorValue(lastParsed.counter, 1, nextPragmaticCursorValue(currentSession.counter, 1, '2'))
   currentSession = { ...currentSession, index: nextIndex, counter: nextCounter, na: lastParsed.na }
 
-  if (lastParsed.na === 'b' || lastParsed.fs || lastParsed.fs_opt || lastParsed.mo || lastParsed.rs_c || lastParsed.bgid) {
-    bonusFlowDetected = true
-  }
+  if (isBonusStep(lastParsed)) bonusFlowDetected = true
 
   // Wenn na=s und w>0: weitere doSpin-Schritte mit index+1 / counter+1 aus Response
-  while (lastParsed.na === 's' && Number(lastParsed.w || 0) > 0) {
+  // Bei Stopp auf Bonus nicht in frisch ausgelöste Freispiele weiterdrehen, die spielt der User selbst.
+  const stopAtFreeSpins = !!options?.skipContinueOnBonus && !session.inFreeSpins
+  while (lastParsed.na === 's' && Number(lastParsed.w || 0) > 0 && !(stopAtFreeSpins && lastParsed.fs)) {
     const chained = await doSpin()
     lastSpinBody = chained?.spinBody || lastSpinBody
     lastData = chained.spinText
@@ -818,9 +833,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
     nextIndex = nextPragmaticCursorValue(lastParsed.index, 1, nextPragmaticCursorValue(currentSession.index, 1, '2'))
     nextCounter = nextPragmaticCursorValue(lastParsed.counter, 1, nextPragmaticCursorValue(currentSession.counter, 1, '2'))
     currentSession = { ...currentSession, index: nextIndex, counter: nextCounter, na: lastParsed.na }
-    if (lastParsed.na === 'b' || lastParsed.fs || lastParsed.fs_opt || lastParsed.mo || lastParsed.rs_c || lastParsed.bgid) {
-      bonusFlowDetected = true
-    }
+    if (isBonusStep(lastParsed)) bonusFlowDetected = true
     if (lastParsed.unlogged) {
       throw pragmaticError('Session ungültig. Bitte Session neu starten.')
     }
@@ -853,6 +866,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
     const fsOffer = parseFsGambleOffer(lastParsed.raw, currentSession.symbol)
     if (fsOffer) {
       bonusFlowDetected = true
+      scatterCount ??= countFsGambleScatters(lastParsed.raw)
       const gamble = fsOffer.freeSpins < fsGambleTarget
       await doAction('doBonus', { ind: String(gamble ? fsOffer.gambleInd : fsOffer.takeInd) })
       if (gamble) {
@@ -904,7 +918,12 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
     statusCode: 0,
     accountBalance: { balance: balanceForParser, currencyCode },
     round: { roundId: lastParsed.rid, status: 'ok', events: [{ awa: winForParser }] },
-    _pragmatic: { raw: lastData, ...lastParsed, ...(fsGamble ? { fsGamble } : {}) },
+    _pragmatic: {
+      raw: lastData,
+      ...lastParsed,
+      ...(fsGamble ? { fsGamble } : {}),
+      ...(scatterCount != null && !fsGamble?.lost ? { scatterCount } : {}),
+    },
   }
 
   if (bonusFlowDetected || lastParsed.fs || lastParsed.fs_opt || lastParsed.na === 'b') {
@@ -921,7 +940,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
     durationMs: null 
   })
 
-  const updatedSession = { ...currentSession, na: lastParsed.na }
+  const updatedSession = { ...currentSession, na: lastParsed.na, inFreeSpins: lastParsed.fs }
   return {
     data: responseForParser,
     nextSeq: 0,

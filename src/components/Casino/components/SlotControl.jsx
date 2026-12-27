@@ -12,6 +12,7 @@ import { parseBetResponse } from '../utils/parseBetResponse'
 import {
   FS_GAMBLE_TARGETS,
   describeFsGamble,
+  isFsGambleWon,
   loadFsGambleTarget,
   normalizeFsGambleTarget,
   saveFsGambleTarget,
@@ -1839,7 +1840,10 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
         const bonusMeetsScatter = autospinMinScatter <= 0 ||
           (parsed.scatterCount != null && parsed.scatterCount >= autospinMinScatter) ||
           (parsed.scatterCount == null && parsed.isBonus)
-        const stopForBonus = !!(autospinStopOnBonus && (parsed.shouldStopOnBonus ?? parsed.isBonus) && bonusMeetsScatter)
+        // Gewonnener Freispiel-Gamble stoppt immer, sonst würde der Bot die Freispiele selbst abspielen.
+        const stopForBonus =
+          isFsGambleWon(data) ||
+          !!(autospinStopOnBonus && (parsed.shouldStopOnBonus ?? parsed.isBonus) && bonusMeetsScatter)
 
         // Atomar mit stoppedBonus anlegen — kein Win vor Bonus-Open, kein späteres Patch-Race.
         appendSpinHistoryFromPlaceBet(

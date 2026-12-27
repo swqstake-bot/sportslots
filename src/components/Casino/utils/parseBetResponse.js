@@ -390,7 +390,7 @@ export function parseBetResponse(response, betAmount) {
     ? extractBonusFeatureFromEvents(response?.round?.events)
     : { bonusFeatureId: null, scatterCount: null }
   let bonusFeatureId = bonusFromEvents.bonusFeatureId ?? stateBonus?.bonusFeatureId ?? null
-  let scatterCount = bonusFromEvents.scatterCount ?? stateBonus?.scatterCount ?? null
+  let scatterCount = bonusFromEvents.scatterCount ?? stateBonus?.scatterCount ?? response?._pragmatic?.scatterCount ?? null
   if (isBonus && !bonusFeatureId && response?._nolimitRaw) {
     bonusFeatureId = 'fs'
   }

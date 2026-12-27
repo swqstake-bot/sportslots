@@ -18,7 +18,7 @@ import { useStakeSiteStore } from '../../../store/stakeSiteStore'
 import { SlotSelectMulti } from './SlotSelectGrouped'
 import SlotSlider from './SlotSlider'
 import { parseBetResponse } from '../utils/parseBetResponse'
-import { FS_GAMBLE_DEFAULT_TARGET, FS_GAMBLE_TARGETS, normalizeFsGambleTarget, supportsFsGamble } from '../utils/pragmaticFsGamble'
+import { FS_GAMBLE_DEFAULT_TARGET, FS_GAMBLE_TARGETS, isFsGambleWon, normalizeFsGambleTarget, supportsFsGamble } from '../utils/pragmaticFsGamble'
 import { startThirdPartySession } from '../api/stake'
 import { isSlotNoExtraBet, addSlotNoExtraBet } from '../utils/slotExtraBetMemory'
 import { loadHasBonusSlugs, toggleHasBonusSlug, removeHasBonusSlug, clearHasBonusSlugs } from '../utils/slotSets'
@@ -1092,6 +1092,8 @@ export default function BonusHuntControl({
               (parsed.scatterCount == null && parsed.isBonus)
             shouldStopOnBonus = (parsed.shouldStopOnBonus ?? parsed.isBonus) && bonusMeetsScatter
           }
+
+          if (isFsGambleWon(data)) shouldStopOnBonus = true
 
           // StakeEngine/RGS Sonderfall (Wizard 2000 u. a.): Trigger + Ende des Bonus liegen bereits
           // in derselben Play-Response (freeSpinTrigger + freeSpinEnd). Dann ist der Bonus serverseitig

@@ -32,6 +32,14 @@ export function readTrailFreeSpins(raw) {
   return fs == null ? null : parseInt(fs, 10)
 }
 
+/** Scatter (Symbol 1) auf dem Hauptfeld des auslösenden Spins; 4 oder mehr lösen den Bonus aus. */
+export function countFsGambleScatters(raw) {
+  const reels = String(raw || '').match(/[{,]main:\{(?:[^}]*?,)?s:"([\d,]+)"/)?.[1]
+  if (!reels) return null
+  const count = reels.split(',').filter((symbol) => symbol === '1').length
+  return count > 0 ? count : null
+}
+
 /** Offene Gamble-Frage: { freeSpins, takeInd, gambleInd }, sonst null. */
 export function parseFsGambleOffer(raw, symbol) {
   if (!supportsFsGamble({ symbol: symbol || 'unknown' })) return null
@@ -43,6 +51,12 @@ export function parseFsGambleOffer(raw, symbol) {
   const freeSpins = readTrailFreeSpins(text)
   if (takeInd < 0 || gambleInd < 0 || !freeSpins) return null
   return { freeSpins, takeInd, gambleInd }
+}
+
+/** Gamble gewonnen: Die Freispiele stehen bereit und sollen nicht vom Bot verspielt werden. */
+export function isFsGambleWon(data) {
+  const fsGamble = data?._pragmatic?.fsGamble
+  return !!fsGamble && !fsGamble.lost
 }
 
 /** Kurztext für die Anzeige im Autospin. */

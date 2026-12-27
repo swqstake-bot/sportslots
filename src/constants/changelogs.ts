@@ -1,4 +1,9 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.353': [
+    '🐛 Pragmatic: Normale Gewinn-Spins werden nicht mehr als Bonus gemeldet. Der Bot hielt den Zähler für nachfallende Symbole für einen Bonus und stoppte dadurch bei fast jedem Gewinn (Power of Merlin, Sweet Bonanza, Gates of Olympus, Sugar Rush), bei Big Bass auch wegen der Geldsymbole. Jetzt zählen nur noch echte Bonusspiele und Freispiele',
+    '✨ Power of Merlin: Nach einem gewonnenen Gamble stoppt der Bot immer und lässt die Freispiele ungespielt, auch wenn „On bonus“ aus ist. Die Scatter-Zahl (ab 4) wird erkannt, damit greift auch der Stopp ab X Scattern',
+    '🐛 Pragmatic: Bei Stopp auf Bonus dreht der Bot nicht mehr in frisch ausgelöste Freispiele weiter, wenn der auslösende Spin selbst etwas gewonnen hat (z. B. Gates of Olympus)',
+  ],
   '1.0.352': [
     '🐛 Stake hat den Wett-Typ „EvolutionBet“ aus seiner Schnittstelle entfernt, dadurch schlugen vier Abfragen komplett fehl. Wieder da: Weekly-Wrapped-Rangliste, Ranglisten in den Promotions, Bet-Details im Forum-Check und die Live-Abrechnung von Stake (Bet-IDs in der Slot-Historie)',
   ],
