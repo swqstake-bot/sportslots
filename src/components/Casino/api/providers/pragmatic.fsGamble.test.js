@@ -98,6 +98,52 @@ describe('Power of Merlin: Freispiel-Gamble', () => {
   })
 })
 
+describe('Power of Thor: Freispiel-Gamble', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const THOR = 'vswayshammthor'
+  const step = (status, rest) => `tw=2.20&bgid=0&balance=99.00&wins=10,14,18,22&status=${status}&bgt=35&${rest}`
+  // 4 Scatter (Symbol 1); der auslösende Spin hat vorher 2.20 gewonnen.
+  const WIN = 'tw=2.20&balance=99.00&na=s&rs=mc&rs_c=1&w=2.20'
+  const OFFER = step('1,0,0,0', 'na=b&end=0&s=19,9,1,3,1,7,1,9,1,12&w=0.00')
+  const at14 = step('0,1,0,0', 'na=b&end=0')
+  const at18 = step('0,0,1,0', 'na=b&end=0')
+  const start = (status, fs) => step(status, `na=s&end=1&rw=0.00&fs=1&fsmax=${fs}&fsmul=1`)
+
+  it('gambelt bis 22, auch wenn das Ziel für Merlin auf 30 steht, und stoppt vor den Freispielen', async () => {
+    serve([WIN, OFFER, at14, at18, start('0,0,0,1', 22)])
+    const { data, session: next } = await spin(30, THOR)
+    expect(picks()).toEqual(['1', '1', '1'])
+    expect(sent.at(-1).action).toBe('doBonus')
+    expect(data._pragmatic.fsGamble).toEqual({ from: 10, freeSpins: 22, lost: false })
+    expect(parseBetResponse(data, 100)).toMatchObject({ shouldStopOnBonus: true, scatterCount: 4 })
+    expect(next.inFreeSpins).toBe(true)
+  })
+
+  it('nimmt die Freispiele beim gewählten Ziel', async () => {
+    serve([OFFER, at14, start('0,1,0,0', 14)])
+    const { data } = await spin(14, THOR)
+    expect(picks()).toEqual(['1', '0'])
+    expect(data._pragmatic.fsGamble).toEqual({ from: 10, freeSpins: 14, lost: false })
+  })
+
+  it('verloren: holt den Gewinn des Spins ab und dreht weiter', async () => {
+    serve([WIN, OFFER, at14, step('0,1,0,0', 'na=c&end=1&rw=0.00'), 'balance=101.20&na=s'])
+    const { data } = await spin(30, THOR)
+    expect(sent.at(-1).action).toBe('doCollect')
+    expect(data._pragmatic.fsGamble).toEqual({ from: 10, freeSpins: 14, lost: true })
+    expect(parseBetResponse(data, 100)).toMatchObject({ isBonus: false, shouldStopOnBonus: false, winAmount: 220 })
+  })
+
+  it('nimmt ohne Gamble sofort die 10 Freispiele', async () => {
+    serve([OFFER, start('1,0,0,0', 10)])
+    const { data } = await spin(0, THOR)
+    expect(picks()).toEqual(['0'])
+    expect(data._pragmatic.fsGamble).toBeUndefined()
+    expect(parseBetResponse(data, 100).shouldStopOnBonus).toBe(true)
+  })
+})
+
 describe('Pragmatic: Bonus-Erkennung', () => {
   afterEach(() => vi.unstubAllGlobals())
 

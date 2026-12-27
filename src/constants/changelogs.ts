@@ -1,4 +1,9 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.355': [
+    '✨ Power of Thor Megaways (Pragmatic): Der Bot gamblet die Freispiele jetzt auch hier selbst hoch (10 → 14 → 18 → 22) und stoppt dann, damit du sie ausspielen kannst. Einstellung wie bei Power of Merlin über „Gamble FS to“ in den Slots und im Bonus Hunt. Sie gilt für beide Spiele: Steht sie auf 30, geht der Bot bei Thor bis 22',
+    '⚠️ Ein verlorener Gamble kostet den ganzen Bonus. Von 10 auf 22 schaffen es laut den Chancen im Spiel rund 33 %. Danach dreht der Bot weiter',
+    '🐛 Power of Thor: Bisher hat der Bot bei jedem Bonus ungefragt einmal gegamblet (10 → 14). Steht der Gamble auf „Off“, nimmt er jetzt immer die 10 Freispiele',
+  ],
   '1.0.353': [
     '🐛 Pragmatic: Normale Gewinn-Spins werden nicht mehr als Bonus gemeldet. Der Bot hielt den Zähler für nachfallende Symbole für einen Bonus und stoppte dadurch bei fast jedem Gewinn (Power of Merlin, Sweet Bonanza, Gates of Olympus, Sugar Rush), bei Big Bass auch wegen der Geldsymbole. Jetzt zählen nur noch echte Bonusspiele und Freispiele',
     '✨ Power of Merlin: Nach einem gewonnenen Gamble stoppt der Bot immer und lässt die Freispiele ungespielt, auch wenn „On bonus“ aus ist. Die Scatter-Zahl (ab 4) wird erkannt, damit greift auch der Stopp ab X Scattern',

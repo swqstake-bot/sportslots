@@ -10,10 +10,12 @@ import { useStakeSiteStore } from '../../../store/stakeSiteStore'
 import { getEffectiveBetAmount } from '../constants/bet'
 import { parseBetResponse } from '../utils/parseBetResponse'
 import {
+  FS_GAMBLE_DEFAULT_TARGET,
   FS_GAMBLE_TARGETS,
   describeFsGamble,
   isFsGambleWon,
   loadFsGambleTarget,
+  maxFsGambleTarget,
   normalizeFsGambleTarget,
   saveFsGambleTarget,
   supportsFsGamble,
@@ -338,9 +340,10 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
   const [autospinDelayMs, setAutospinDelayMs] = useState(0)
   const [autospinStopOnBonus, setAutospinStopOnBonus] = useState(true)
   const [autospinMinScatter, setAutospinMinScatter] = useState(0) // 0=Jeder Bonus, 3/4/5=nur mind. X Scatter
-  /** Power of Merlin: Freispiele vor dem Bonus bis zu dieser Anzahl gamblen (0 = aus). */
+  /** Power of Merlin/Thor: Freispiele vor dem Bonus bis zu dieser Anzahl gamblen (0 = aus). */
   const [fsGambleTarget, setFsGambleTarget] = useState(loadFsGambleTarget)
   const fsGambleSupported = supportsFsGamble({ slug: slot?.slug })
+  const fsGambleMax = maxFsGambleTarget({ slug: slot?.slug })
   const changeFsGambleTarget = (value) => {
     const next = normalizeFsGambleTarget(value)
     setFsGambleTarget(next)
@@ -2381,17 +2384,17 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
           {fsGambleSupported && (
             <label
               style={{ ...STYLES.checkboxRow, cursor: 'pointer', fontSize: '0.8rem' }}
-              title="When a bonus hits, gamble the free spins up to this number. Losing a gamble loses the whole bonus: only about 1 in 5 bonuses makes it from 10 to 30."
+              title="When a bonus hits, gamble the free spins up to this number. Losing a gamble loses the whole bonus: only about 1 in 5 bonuses makes it from 10 to 30 (Power of Merlin) and 1 in 3 from 10 to 22 (Power of Thor)."
             >
               Gamble FS to
               <select
-                value={fsGambleTarget}
-                onChange={(e) => changeFsGambleTarget(e.target.value)}
+                value={Math.min(fsGambleTarget, fsGambleMax)}
+                onChange={(e) => changeFsGambleTarget(Number(e.target.value) === fsGambleMax ? FS_GAMBLE_DEFAULT_TARGET : e.target.value)}
                 style={{ ...STYLES.select, width: 72, marginLeft: '0.2rem' }}
                 disabled={isAutospinning}
               >
                 <option value={0}>Off</option>
-                {FS_GAMBLE_TARGETS.map((n) => <option key={n} value={n}>{n}</option>)}
+                {FS_GAMBLE_TARGETS.filter((n) => n <= fsGambleMax).map((n) => <option key={n} value={n}>{n}</option>)}
               </select>
             </label>
           )}

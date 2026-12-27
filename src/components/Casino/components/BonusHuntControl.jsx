@@ -103,7 +103,7 @@ export default function BonusHuntControl({
   const [stopOnMultiplier, setStopOnMultiplier] = useState(10)
   const [minScatterForStop, setMinScatterForStop] = useState(0) // 0=Jeder Bonus, 3/4/5=nur mind. X Scatter
   const [gambleOption, setGambleOption] = useState(false) // false=collect, true=gamble
-  /** Nur Power of Merlin: Freispiele bis zu dieser Anzahl gamblen, wenn „Gamble“ an ist. */
+  /** Nur Power of Merlin/Thor: Freispiele bis zu dieser Anzahl gamblen, wenn „Gamble“ an ist. */
   const [fsGambleTarget, setFsGambleTarget] = useState(FS_GAMBLE_DEFAULT_TARGET)
   const [sessionRefreshSpins, setSessionRefreshSpins] = useState(0)
   const [parallelHuntEnabled, setParallelHuntEnabled] = useState(false)
@@ -1665,9 +1665,9 @@ export default function BonusHuntControl({
             {gambleOption && selectedSlots.some((s) => supportsFsGamble({ slug: s.slug })) && (
               <label
                 style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem' }}
-                title="Power of Merlin: gamble the free spins up to this number. Losing a gamble loses the whole bonus (the hunt continues): only about 1 in 5 bonuses makes it from 10 to 30."
+                title="Gamble the free spins up to this number (Power of Merlin up to 30, Power of Thor up to 22). Losing a gamble loses the whole bonus (the hunt continues): only about 1 in 5 bonuses makes it from 10 to 30, 1 in 3 from 10 to 22."
               >
-                Merlin FS to
+                Gamble FS to
                 <select value={fsGambleTarget} onChange={(e) => setFsGambleTarget(Number(e.target.value))} className={styles.select} style={{ width: 64 }} disabled={isRunning}>
                   {FS_GAMBLE_TARGETS.map((n) => <option key={n} value={n}>{n}</option>)}
                 </select>

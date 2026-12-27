@@ -9,7 +9,7 @@ import {
   countFsGambleScatters,
   normalizeFsGambleTarget,
   parseFsGambleOffer,
-  readTrailFreeSpins,
+  readFsGambleSpins,
 } from '../../utils/pragmaticFsGamble'
 import { normalizeProviderError } from './providerErrors'
 
@@ -870,7 +870,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
       const gamble = fsOffer.freeSpins < fsGambleTarget
       await doAction('doBonus', { ind: String(gamble ? fsOffer.gambleInd : fsOffer.takeInd) })
       if (gamble) {
-        const freeSpins = readTrailFreeSpins(lastParsed.raw)
+        const freeSpins = readFsGambleSpins(lastParsed.raw)
         const lost = freeSpins === 0
         fsGamble = {
           from: fsGamble?.from ?? fsOffer.freeSpins,
