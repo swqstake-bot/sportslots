@@ -47,6 +47,17 @@ function extractWinFromActions(events) {
   return total
 }
 
+/**
+ * Gewinn aus den Events einer Hacksaw-Antwort. `awa` läuft über die ganze Runde weiter, auch über
+ * mehrere Antworten (Pick → Freispiele).
+ */
+export function extractRoundWinFromEvents(events) {
+  const win = extractWinFromEvents(events) || extractWinFromActions(events)
+  if (win > 0) return win
+  const hasFeatureExit = (events || []).some((ev) => String(ev?.etn || '').toLowerCase() === 'feature_exit')
+  return hasFeatureExit ? extractMaxAwaFromEvents(events) : 0
+}
+
 /** Echte Freispiel-Boni (Stopp bei Bonus) – keine Mini-Features wie Pick, Activator, Base-Game-Feature */
 const FREE_SPIN_IDS = new Set([
   'fs', 'freespins', 'free_spins', 'freespintrigger',
@@ -455,6 +466,10 @@ export function parseBetResponse(response, betAmount) {
   } else if (success && !usedStakeEngineWinMinor && response?.round?.winAmountDisplay != null) {
     winAmount = Number(response.round.winAmountDisplay)
   }
+  // Hacksaw: Die Abschluss-Antwort nach „continue“ hat keine Events mehr. Den Gewinn der ganzen Runde
+  // hat hacksaw.placeBet aus den Antworten davor mitgenommen.
+  const hacksawRoundWin = response?._hacksaw?.roundWinMinor
+  if (success && hacksawRoundWin != null) winAmount = Number(hacksawRoundWin) || 0
 
   const effectiveBet = Number(betAmount) || 0
   const result = {

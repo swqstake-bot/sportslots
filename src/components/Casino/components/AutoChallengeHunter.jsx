@@ -2275,8 +2275,6 @@ export default function AutoChallengeHunter({
       let challengeHitPersisted = false
       let pragmaticRecoveryAttempts = 0
       let sessionTimeoutRecoveryAttempts = 0
-      /** Hacksaw: Balance-Delta für Gewinn wenn Events/awa nach Bonus-Drain leer (wie Bonus Hunt). */
-      let lastBalance = null
       while (!runnersRef.current[runId]?.stop) {
         if (targetHit && finalizeSpinsRemaining === 0) {
           log('Target hit — final spin done, run ended.')
@@ -2386,24 +2384,8 @@ export default function AutoChallengeHunter({
               }
             }
           }
-          let win = parsed.winAmount || 0
-          if (
-            win === 0 &&
-            isHacksawFamily &&
-            parsed.balance != null &&
-            lastBalance != null
-          ) {
-            const winFromBalance = Math.max(0, parsed.balance - lastBalance + betAmount)
-            if (winFromBalance > 0) {
-              win = winFromBalance
-              parsed = {
-                ...parsed,
-                winAmount: win,
-                multiplier: betAmount > 0 ? win / betAmount : parsed.multiplier,
-              }
-            }
-          }
-          if (parsed.balance != null) lastBalance = parsed.balance
+          // Nie aus dem Guthaben ableiten: Gewinne aus parallel laufenden Slots würden hier als Treffer zählen.
+          const win = parsed.winAmount || 0
           const rawRound = data?._stakeEngine?.raw?.round
           const payoutMultRaw = Number(rawRound?.payoutMultiplier ?? rawRound?.payout_multiplier ?? 0)
           const betN = Number(betAmount) || 0

@@ -1,4 +1,9 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.356': [
+    '🐛 Challenge Hunter: Ein Gewinn aus einem gleichzeitig laufenden Slot zählt nicht mehr als Treffer. Der Bot hat Hacksaw-Gewinne aus dem Guthaben berechnet, das für das ganze Konto gilt. So wurde ein Gewinn bei Power of Merlin als 1706x bei Le Gift Grabber gemeldet und die Challenge beendet. Jetzt kommt der Gewinn immer aus der eigenen Spielrunde',
+    '🐛 Gleicher Fix im Bonus Hunt und bei Pragmatic-Slots, die ihren Gewinn ebenfalls teilweise aus dem Guthaben berechnet haben',
+    '🐛 Hacksaw in Slots, Autorun und Telegram-Hunter: Gewinne werden sofort mit dem Spin angezeigt, vorher standen sie dort zunächst als 0',
+  ],
   '1.0.355': [
     '✨ Power of Thor Megaways (Pragmatic): Der Bot gamblet die Freispiele jetzt auch hier selbst hoch (10 → 14 → 18 → 22) und stoppt dann, damit du sie ausspielen kannst. Einstellung wie bei Power of Merlin über „Gamble FS to“ in den Slots und im Bonus Hunt. Sie gilt für beide Spiele: Steht sie auf 30, geht der Bot bei Thor bis 22',
     '⚠️ Ein verlorener Gamble kostet den ganzen Bonus. Von 10 auf 22 schaffen es laut den Chancen im Spiel rund 33 %. Danach dreht der Bot weiter',

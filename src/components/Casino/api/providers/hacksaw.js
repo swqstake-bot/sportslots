@@ -14,6 +14,7 @@ import {
   sendHacksawContinueWithRetry,
   drainHacksawContinues,
   hacksawRoundNeedsContinue,
+  hacksawResponseWin,
   isHacksawTimeoutLike,
   isHacksawSessionClosed,
   safeFetch,
@@ -320,7 +321,30 @@ function buildContinueOpts(options) {
   }
 }
 
-async function tryResumeHacksawRound(session, data, options) {
+/**
+ * Selbst gestartete Runden: roundId → { betAmount, win }. Beim Wiederaufnehmen einer offenen Runde zählt
+ * der Gewinn nur, wenn sie von diesem Bot mit demselben Einsatz stammt (sonst stimmt der Multi nicht).
+ */
+const startedRounds = new Map()
+const STARTED_ROUNDS_MAX = 100
+
+function rememberStartedRound(data, betAmount) {
+  const rid = data?.round?.roundId
+  if (!rid) return
+  startedRounds.set(String(rid), { betAmount: Number(betAmount), win: hacksawResponseWin(data) })
+  if (startedRounds.size > STARTED_ROUNDS_MAX) startedRounds.delete(startedRounds.keys().next().value)
+}
+
+/**
+ * Hängt den Rundengewinn an die Abschluss-Antwort. Nicht über das Guthaben rechnen: das gilt für das
+ * ganze Konto, Gewinne aus gleichzeitig laufenden Slots landen sonst in dieser Runde.
+ */
+function withRoundWin(data, roundWin) {
+  if (roundWin == null || hacksawRoundNeedsContinue(data)) return data
+  return { ...data, _hacksaw: { roundWinMinor: roundWin } }
+}
+
+async function tryResumeHacksawRound(session, data, options, betAmount) {
   const roundIds = [data?.round?.roundId, session.openRoundId].filter(Boolean)
   const continueOpts = buildContinueOpts(options)
   const apiBase = sessionHacksawApiBase(session)
@@ -344,10 +368,9 @@ async function tryResumeHacksawRound(session, data, options) {
         options?.gambleOnBonus,
         continueOpts
       )
-      if (drained.data?.statusCode === 0 || !hacksawRoundNeedsContinue(drained.data)) {
-        return drained
-      }
-      return drained
+      const own = startedRounds.get(String(rid))
+      if (own?.betAmount !== Number(betAmount)) return drained
+      return { ...drained, data: withRoundWin(drained.data, drained.roundWin ?? own.win) }
     } catch {
       /* next round id */
     }
@@ -408,7 +431,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
 
   // 2. General error / pending round (statusCode 1) — Bonus/Pick wartet
   if (data?.statusCode === 1) {
-    const resumed = await tryResumeHacksawRound(session, data, options)
+    const resumed = await tryResumeHacksawRound(session, data, options, betAmount)
     if (resumed) return { data: resumed.data, nextSeq: resumed.nextSeq }
   }
 
@@ -430,7 +453,9 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
           continueOpts
         )
         if (drained.data?.statusCode === 0 || !hacksawRoundNeedsContinue(drained.data)) {
-          return { data: drained.data, nextSeq: drained.nextSeq }
+          const own = startedRounds.get(String(cdata.round.roundId))
+          const roundWin = own?.betAmount === Number(betAmount) ? (drained.roundWin ?? own.win) : null
+          return { data: withRoundWin(drained.data, roundWin), nextSeq: drained.nextSeq }
         }
       }
     } catch (e) {
@@ -451,7 +476,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
   // Timeout / pending round: nochmal per continue auflösen statt sofort abbrechen
   if (data?.statusCode !== 0 && data?.statusCode !== undefined) {
     if (isHacksawTimeoutLike(data) || data?.statusCode === 1 || hacksawRoundNeedsContinue(data)) {
-      const resumed = await tryResumeHacksawRound(session, data, options)
+      const resumed = await tryResumeHacksawRound(session, data, options, betAmount)
       if (resumed && (resumed.data?.statusCode === 0 || !hacksawRoundNeedsContinue(resumed.data))) {
         return { data: resumed.data, nextSeq: resumed.nextSeq }
       }
@@ -461,6 +486,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
     throw err
   }
 
+  rememberStartedRound(data, betAmount)
   const parsed = parseBetResponse(data, betAmount)
   let currentSeq = session.seq + 1
 
@@ -483,7 +509,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
       continueOpts
     )
     currentSeq = drained.nextSeq
-    let currentData = drained.data
+    const currentData = withRoundWin(drained.data, drained.roundWin)
     const parsedAfter = parseBetResponse(currentData, betAmount)
     if (parsedAfter?.isBonus && shouldSkipBonus(parsedAfter, options)) {
       const stoppedScatter = getImpliedScatterLevel(parsedAfter, options?.slotSlug)

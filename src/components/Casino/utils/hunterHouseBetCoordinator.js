@@ -56,7 +56,10 @@ let hunterCoordinatorActive = false
 
 
 
-function findRunningRunsForHouseBet(active, payloadSlug, payloadCurr) {
+/** Ohne Slug ist unklar, zu welchem Slot die Bet gehört: dann keinem Lauf direkt zuordnen. */
+export function findRunningRunsForHouseBet(active, payloadSlug, payloadCurr) {
+
+  if (!payloadSlug) return []
 
   return Object.values(active || {}).filter((r) => {
 
@@ -64,7 +67,7 @@ function findRunningRunsForHouseBet(active, payloadSlug, payloadCurr) {
 
     const runSlug = normalizeBetSlugForHouseMatch(r.slotSlug)
 
-    if (payloadSlug && !houseBetSlugMatchesSessionSlug(payloadSlug, runSlug)) return false
+    if (!houseBetSlugMatchesSessionSlug(payloadSlug, runSlug)) return false
 
     if (!payloadCurr) return true
 

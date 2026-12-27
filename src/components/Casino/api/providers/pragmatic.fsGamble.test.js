@@ -171,3 +171,24 @@ describe('Pragmatic: Bonus-Erkennung', () => {
     expect(next.inFreeSpins).toBe(true)
   })
 })
+
+describe('Pragmatic: Gewinn nach Collect', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const win = async (replies) => {
+    serve(replies)
+    const { data } = await spin(undefined, 'vs20olympgate')
+    return parseBetResponse(data, 100).winAmount
+  }
+
+  it('nimmt tw, nicht das Guthaben (paralleler Slot gewinnt währenddessen)', async () => {
+    expect(await win(['tw=1.25&w=1.25&balance=99.00&na=c', 'balance=271.32&na=s'])).toBe(125)
+  })
+
+  it('fällt ohne tw auf das Guthaben zurück', async () => {
+    expect(await win(['w=1.25&balance=99.00&na=c', 'balance=100.25&na=s'])).toBe(125)
+  })
+
+  it('nimmt tw auch nach doCollectBonus', async () => {
+    expect(await win(['tw=7.50&balance=99.00&na=cb', 'balance=106.50&na=s'])).toBe(750)
+  })
+})

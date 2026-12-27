@@ -2,6 +2,7 @@
  * Gemeinsame Hacksaw-Logik für hacksaw.js und leBandit.js
  */
 import { logApiCall } from '../../utils/apiLogger'
+import { extractRoundWinFromEvents } from '../../utils/parseBetResponse'
 
 /** Basis-URL der Hacksaw Play API (Stake.com / default) */
 export const HACKSAW_API_BASE = import.meta.env.DEV
@@ -75,6 +76,12 @@ export function hacksawRoundNeedsContinue(data) {
     r.status === 'wfwpc' ||
     (r.status === 'started' && Array.isArray(r.possibleActions) && r.possibleActions.length > 0)
   )
+}
+
+/** Bisheriger Rundengewinn (Minor) laut dieser Antwort, null wenn sie keine Events enthält. */
+export function hacksawResponseWin(data) {
+  const events = data?.round?.events
+  return Array.isArray(events) && events.length > 0 ? extractRoundWinFromEvents(events) : null
 }
 
 export function isHacksawTimeoutLike(dataOrMessage) {
@@ -293,11 +300,13 @@ export async function sendHacksawContinueWithRetry(
 
 /**
  * Spielt offene Bonus-/Pick-Runden bis fertig (wfwpc / started+actions).
+ * `roundWin` = Gewinn der Runde aus der letzten Antwort mit Events (null = keine gesehen).
  */
 export async function drainHacksawContinues(apiBase, session, startData, slotSlug, gambleOnBonus, continueOptions = {}) {
   let currentData = startData
   let seq = session.seq
   let safety = 0
+  let roundWin = hacksawResponseWin(startData)
   const onKeepAlive = continueOptions?.onKeepAlive
 
   while (hacksawRoundNeedsContinue(currentData) && safety++ < 150) {
@@ -318,7 +327,8 @@ export async function drainHacksawContinues(apiBase, session, startData, slotSlu
       continueOptions
     )
     seq += 1
+    roundWin = hacksawResponseWin(currentData) ?? roundWin
   }
 
-  return { data: currentData, nextSeq: seq }
+  return { data: currentData, nextSeq: seq, roundWin }
 }

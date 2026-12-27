@@ -1043,9 +1043,6 @@ export default function BonusHuntControl({
           }
 
           let winAmount = parsed.winAmount
-          if (winAmount === 0 && parsed.balance != null && lastBalance != null && !useParallel) {
-            winAmount = Math.max(0, parsed.balance - lastBalance + effectiveBet)
-          }
           const recentHb = recentHouseBetsRef.current
           const tol = (v) => Math.max(1, Math.abs(v) * 0.02)
           const hbIdx = recentHb.findIndex((hb) => {

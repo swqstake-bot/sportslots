@@ -290,6 +290,7 @@ function parsePragmaticResponse(text) {
     balance_bonus: params.has('balance_bonus') ? getNum('balance_bonus') : null,
     w: w || tw,
     tw,
+    hasTw: params.has('tw'),
     tmb,
     fs_total,
     ntp: getNum('ntp'),
@@ -779,6 +780,12 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
 
   let firstSpinBalance = null
   let hadCascade = false
+  let hadBonusCollect = false
+  /** Letztes tw (Gesamtgewinn der Runde) vor dem Collect, die Collect-Antwort selbst hat keins. */
+  let roundTw = null
+  const noteRoundTw = () => {
+    if (lastParsed?.hasTw) roundTw = lastParsed.tw
+  }
   let lastSpinBody = null
 
   const doSpin = async () => {
@@ -816,6 +823,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
     throw pragmaticError('Session ungültig. Bitte Session neu starten.')
   }
   firstSpinBalance = lastParsed.balance
+  noteRoundTw()
   let nextIndex = nextPragmaticCursorValue(lastParsed.index, 1, nextPragmaticCursorValue(currentSession.index, 1, '2'))
   let nextCounter = nextPragmaticCursorValue(lastParsed.counter, 1, nextPragmaticCursorValue(currentSession.counter, 1, '2'))
   currentSession = { ...currentSession, index: nextIndex, counter: nextCounter, na: lastParsed.na }
@@ -830,6 +838,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
     lastSpinBody = chained?.spinBody || lastSpinBody
     lastData = chained.spinText
     lastParsed = chained.parsed
+    noteRoundTw()
     nextIndex = nextPragmaticCursorValue(lastParsed.index, 1, nextPragmaticCursorValue(currentSession.index, 1, '2'))
     nextCounter = nextPragmaticCursorValue(lastParsed.counter, 1, nextPragmaticCursorValue(currentSession.counter, 1, '2'))
     currentSession = { ...currentSession, index: nextIndex, counter: nextCounter, na: lastParsed.na }
@@ -843,6 +852,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
   let settleGuard = 0
   while (settleGuard < 60) {
     settleGuard += 1
+    if (!hadCascade && !hadBonusCollect) noteRoundTw()
     if (lastParsed.unlogged) {
       throw pragmaticError('Session ungültig. Bitte Session neu starten.')
     }
@@ -854,6 +864,7 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
     }
     if (lastParsed.na === 'cb') {
       bonusFlowDetected = true
+      hadBonusCollect = true
       await doAction('doCollectBonus')
       continue
     }
@@ -903,10 +914,14 @@ export async function placeBet(session, betAmount, extraBet = false, autoplay = 
   if (lastParsed.noMoney) throw pragmaticError('Nicht genügend Guthaben.')
   if (lastParsed.systemError) throw pragmaticError('Systemfehler vom Spiel-Server.')
 
-  // Gewinn: bei Cascade aus Balance-Delta (doCollect hat kein w), sonst aus w/tw
-  const totalWin = hadCascade
-    ? Math.max(0, (lastParsed.balance ?? 0) - (firstSpinBalance ?? 0))
-    : (lastParsed.w ?? 0)
+  // Gewinn: nach Collect aus dem letzten tw (doCollect hat kein w), sonst aus w/tw. Das Balance-Delta ist
+  // nur Notlösung ohne tw: das Guthaben gilt fürs ganze Konto, Gewinne aus anderen Slots landen sonst hier.
+  let totalWin = lastParsed.w ?? 0
+  if (hadCascade) {
+    totalWin = roundTw ?? Math.max(0, (lastParsed.balance ?? 0) - (firstSpinBalance ?? 0))
+  } else if (hadBonusCollect && !totalWin) {
+    totalWin = roundTw ?? 0
+  }
 
   const currencyCode = (session.targetCurrency || 'eur').toUpperCase()
   const bal = Number(lastParsed.balance) || 0
