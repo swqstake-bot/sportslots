@@ -23,6 +23,32 @@ const PRAGMATIC_DOINIT_CVER_CANDIDATES = [
   PRAGMATIC_DOINIT_CVER_EU,
 ]
 
+/**
+ * playGame.do?key=…: bis Dezember 2026 „token=…|symbol=vs20…“, seitdem Base64-JSON {"token":…,"symbol":"vs20…"}.
+ */
+function readSymbolFromPlayGameKey(rawKey) {
+  const key = String(rawKey || '').trim()
+  if (!key) return null
+  try {
+    const base64 = key.replace(/[\s-]/g, '+').replace(/_/g, '/')
+    const symbol = JSON.parse(atob(base64))?.symbol
+    if (typeof symbol === 'string' && symbol) return symbol
+  } catch {
+    // Kein Base64-JSON → altes Format.
+  }
+  let plain = key
+  try {
+    plain = decodeURIComponent(key)
+  } catch {
+    // Schon dekodiert.
+  }
+  for (const part of plain.split(/[|`]+/)) {
+    const eq = part.indexOf('=')
+    if (eq >= 0 && part.slice(0, eq).trim() === 'symbol') return part.slice(eq + 1).trim() || null
+  }
+  return null
+}
+
 function parseUrlParams(urlStr) {
   try {
     const url = typeof urlStr === 'string' ? new URL(urlStr) : urlStr
@@ -30,16 +56,9 @@ function parseUrlParams(urlStr) {
     let mgckey = q.get('mgckey')
     let symbol = q.get('symbol')
 
-    // playGame.do?key=token=…|symbol=vs20… — token ist NICHT der mgckey-Hash (kommt erst aus html5Game.do).
+    // playGame.do?key=… (symbol steckt im key) — token ist NICHT der mgckey-Hash (kommt erst aus html5Game.do).
     if (!mgckey && !symbol && q.has('key')) {
-      const keyRaw = decodeURIComponent(q.get('key') || '')
-      for (const part of keyRaw.split(/[|`]+/)) {
-        const eq = part.indexOf('=')
-        if (eq < 0) continue
-        const k = part.slice(0, eq).trim()
-        const v = part.slice(eq + 1).trim()
-        if (k === 'symbol') symbol = v
-      }
+      symbol = readSymbolFromPlayGameKey(q.get('key'))
     }
 
     return {
@@ -52,10 +71,20 @@ function parseUrlParams(urlStr) {
   }
 }
 
+/** URLs im game/load-HTML stehen je nach Shell roh, als JS-String (\\u0026) oder als HTML-Attribut (&amp;). */
+function unescapeEmbeddedUrls(html) {
+  return html
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\u003d/gi, '=')
+    .replace(/\\u002f|\\\//gi, '/')
+    .replace(/&quot;/gi, '"')
+    .replace(/&amp;/gi, '&')
+}
+
 /** game/load liefert HTML mit eingebetteter html5Game.do-URL inkl. SESSION@ / SN@ mgckey. */
 function extractHtml5GameUrlFromHtml(html, baseUrl) {
   if (!html || typeof html !== 'string' || !baseUrl) return null
-  const m = html.match(/html5Game\.do[^"'<\s\\]+/i)
+  const m = unescapeEmbeddedUrls(html).match(/(?:https?:\/\/[^"'<\s\\]*\/)?html5Game\.do[^"'<\s\\]+/i)
   if (!m?.[0]) return null
   try {
     return new URL(m[0], baseUrl).href
@@ -79,13 +108,7 @@ function extractMgckeyFromText(text) {
 function extractSymbolFromPlayGameConfig(configUrl) {
   try {
     const u = new URL(configUrl)
-    const keyRaw = decodeURIComponent(u.searchParams.get('key') || '')
-    for (const part of keyRaw.split(/[|`]+/)) {
-      const eq = part.indexOf('=')
-      if (eq < 0) continue
-      if (part.slice(0, eq).trim() === 'symbol') return part.slice(eq + 1).trim()
-    }
-    return u.searchParams.get('symbol')
+    return readSymbolFromPlayGameKey(u.searchParams.get('key')) || u.searchParams.get('symbol')
   } catch {
     return null
   }
@@ -210,10 +233,14 @@ async function resolveGameUrl(config) {
     if (embeddedHtml5) {
       const emb = parseUrlParams(embeddedHtml5)
       if (emb.mgckey && emb.symbol) {
-        try {
-          await safeFetch(embeddedHtml5, { method: 'GET' })
-        } catch (_) {
-          /* Session-Aktivierung optional; mgckey reicht für doInit */
+        // Neue Shell (HAR 27.12.2026): Der Browser ruft html5Game.do nicht mehr auf, der mgckey gilt sofort.
+        const isShell = /getSessionDataUrl/.test(responseText)
+        if (!isShell) {
+          try {
+            await safeFetch(embeddedHtml5, { method: 'GET' })
+          } catch (_) {
+            /* Session-Aktivierung optional; mgckey reicht für doInit */
+          }
         }
         return embeddedHtml5
       }
