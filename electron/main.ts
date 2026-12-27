@@ -101,6 +101,7 @@ import {
   saveTelegramConfig,
 } from './telegramUser.js';
 import { registerAiIpc } from './aiService.js';
+import { isHacksawCdnPlayTarget } from './hacksawProxyTarget.js';
 
 let win: BrowserWindow | null;
 let loginWin: BrowserWindow | null;
@@ -3367,6 +3368,10 @@ ipcMain.handle('proxy-request', async (_event, { url, method = 'GET', headers = 
         isAllowed = true;
         type = 'forum';
     }
+    else if (isHacksawCdnPlayTarget(url)) {
+        isAllowed = true;
+        type = 'rgs';
+    }
     // 3. RGS / General Provider Logic
     else {
         const allowed = [
@@ -3375,7 +3380,7 @@ ipcMain.handle('proxy-request', async (_event, { url, method = 'GET', headers = 
             'blueprint', 'endorphina', 'netent', 'gameart', 'push', 'btg', 'oak', 'redtiger',
             'playngo', 'octoplay', 'peterandsons', 'shady', 'shuffle', 'titan', 'twist',
             'popiplay', 'helio', 'samurai', '1000lakes', 'hacksawgaming.com', 'rgs-social.hacksawgaming.com',
-            'static-live.hacksawgaming.com', 'd1oa92ndvzdrfz.cloudfront.net',
+            'static-live.hacksawgaming.com',
             'api.clawbuster.com', 'clawbuster-cdn.com', 'gsplauncher.de',
             'hub88-2-playnetic.com', 'playnetic.com',
             // Mascot launcher/runtime hosts (e.g. open.mascot.host -> <session>.mascot.games)

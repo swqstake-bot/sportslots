@@ -1,4 +1,7 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.349': [
+    '🐛 Hacksaw startet wieder (Promo Hunt, Challenge Hunter, Bonus Hunt, Slots): Hacksaw ist am 24.12. auf einen neuen Server umgezogen, den der eingebaute Proxy der App nicht kannte und mit „proxy-request … Invalid url“ blockierte. Künftige Serverwechsel dieser Art werden automatisch erlaubt',
+  ],
   '1.0.348': [
     '🐛 Slots: „Extra“ bei Paperclip Lazy Santa kaufte statt des Ante-Spins den Super-Bonus. Der Bot hielt den Modus „SUPER“ für eine Super-Ante. Jetzt spielt „Extra“ dort den ANTE-Modus (3× Einsatz)',
     '🛡️ Stake Engine allgemein: Ein Modus, der mehr als 25× kostet, wird nie mehr als Extra Bet genommen, damit „Extra“ keinen Bonus-Buy auslösen kann',
