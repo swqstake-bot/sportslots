@@ -1012,7 +1012,10 @@ export default function BonusHuntControl({
 
           const effectiveBet = getEffectiveBetAmount(betAmount, usedExtraBet, slot.slug, session)
           const parsed = parseBetResponse(data, effectiveBet)
-          const scatterForStat = initialBonusScatter ?? getImpliedScatterLevel(parsed, slot.slug) ?? parsed.scatterCount
+          // Stake Engine meldet jeden Bonus als „fs“ – getImpliedScatterLevel (Hacksaw) würde daraus immer 3 machen.
+          const scatterForStat = initialBonusScatter ??
+            (data?._stakeEngine ? parsed.scatterCount : null) ??
+            getImpliedScatterLevel(parsed, slot.slug) ?? parsed.scatterCount
           slotSpins += 1
           slotWagered += effectiveBet
 

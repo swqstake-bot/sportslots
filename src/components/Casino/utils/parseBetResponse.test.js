@@ -314,4 +314,37 @@ describe('parseBetResponse', () => {
       expect(result.shouldStopOnBonus).toBe(false)
     })
   })
+
+  describe('Stake Engine book events (Pop Up Gaming: Last Night / Thumbs Up)', () => {
+    const response = (cells, slotSlug) => {
+      // Aufbau aus einem echten Last-Night-Bonus (3 Scatter, 2026-12-29), gekürzt.
+      const state = [
+        { index: 0, type: 'reveal', kind: 'base', board: [['L2', 'L3', 'H4', 'SC']], anticipate: 3 },
+        { index: 1, type: 'spinEnd', win: 0, total: 0, sc: cells.length },
+        { index: 2, type: 'trigger', bonus: 'hunt', spins: 6, cells },
+        { index: 3, type: 'open', cells: [4, 5, 6, 7], sym: 'H3' },
+        { index: 4, type: 'spinEnd', win: 0, total: 0, sc: 0 },
+        { index: 5, type: 'bonusEnd', total: 0 },
+        { index: 6, type: 'total', win: 0 },
+      ]
+      return createResponse({
+        round: { state, mode: 'base', payoutMultiplier: 0, active: true, events: [{ awa: 0 }] },
+        _stakeEngine: { raw: { round: { state, mode: 'base' } }, winMinor: 0, slotSlug },
+      })
+    }
+    const cellsOf = (n) => [3, 8, 19, 21, 25, 28, 30].slice(0, n)
+
+    it.each([[3, 3], [4, 4], [5, 5]])('Last Night: %i Scatter → %i', (n, expected) => {
+      const result = parseBetResponse(response(cellsOf(n), 'popupgaming-pop-up-last-night'), 10)
+      expect(result.isBonus).toBe(true)
+      expect(result.shouldStopOnBonus).toBe(true)
+      expect(result.scatterCount).toBe(expected)
+    })
+
+    it.each([[4, 3], [5, 4], [6, 5], [7, 5]])('Thumbs Up: %i Scatter → Stufe %i', (n, expected) => {
+      const result = parseBetResponse(response(cellsOf(n), 'popupgaming-pop-up-thumbs-up'), 10)
+      expect(result.isBonus).toBe(true)
+      expect(result.scatterCount).toBe(expected)
+    })
+  })
 })

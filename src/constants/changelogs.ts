@@ -1,4 +1,9 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.357': [
+    '🐛 Pop Up Last Night: Der Bot erkennt jetzt, ob es ein 3er, 4er oder 5er Bonus ist. Bisher fehlte die Scatter-Zahl, deshalb stoppte „Scatter 4+“ auch bei einem 3er',
+    '✨ Pop Up Thumbs Up: Die Boni mit 4, 5 und 6 Scattern zählen als Stufe 3, 4 und 5. „Scatter 4+“ stoppt dort also ab 5 Scattern, „5“ bei 6 Scattern. Noch nicht mit einem echten Bonus geprüft',
+    '🐛 Bonus Hunt: Die Scatter-Zahl in Liste und Statistik stimmt jetzt auch bei Stake-Engine-Slots, vorher stand dort immer 3',
+  ],
   '1.0.356': [
     '🐛 Challenge Hunter: Ein Gewinn aus einem gleichzeitig laufenden Slot zählt nicht mehr als Treffer. Der Bot hat Hacksaw-Gewinne aus dem Guthaben berechnet, das für das ganze Konto gilt. So wurde ein Gewinn bei Power of Merlin als 1706x bei Le Gift Grabber gemeldet und die Challenge beendet. Jetzt kommt der Gewinn immer aus der eigenen Spielrunde',
     '🐛 Gleicher Fix im Bonus Hunt und bei Pragmatic-Slots, die ihren Gewinn ebenfalls teilweise aus dem Guthaben berechnet haben',

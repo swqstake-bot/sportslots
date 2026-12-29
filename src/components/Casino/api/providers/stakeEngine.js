@@ -1090,6 +1090,8 @@ export async function placeBet(session, betAmount, extraBet, autoplay = false, o
       eventWinMinorLastAwa: awaMinor,
       playMode: mode,
       extraBetIgnored,
+      /** parseBetResponse rechnet damit die Scatter-Zahl einzelner Slots auf Stufe 3/4/5 um */
+      slotSlug,
     },
   }
   return {

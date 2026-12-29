@@ -189,7 +189,18 @@ function stateScatterCount(s) {
   if (Array.isArray(s?.positions) && s.positions.length) return s.positions.length
   // Pop Up Atlas: trigger/retrigger tragen die Scatter-Zahl als `atlases`.
   const n = Number(s?.count ?? s?.scatterCount ?? s?.atlases)
-  return Number.isFinite(n) && n > 0 ? n : null
+  if (Number.isFinite(n) && n > 0) return n
+  // Pop Up Gaming (Last Night): trigger { bonus, spins, cells } – cells = Felder der Scatter.
+  return Array.isArray(s?.cells) && s.cells.length ? s.cells.length : null
+}
+
+/**
+ * Pop Up Thumbs Up vergibt die Boni ab 4/5/6 statt 3/4/5 Scattern. Als Stufe 3/4/5 melden, damit
+ * „Stopp ab X Scattern“ dort dasselbe bedeutet wie bei den anderen Slots.
+ */
+function toScatterTier(scatterCount, slotSlug) {
+  if (scatterCount == null || !String(slotSlug || '').toLowerCase().includes('thumbs-up')) return scatterCount
+  return scatterCount >= 4 ? Math.min(scatterCount - 1, 5) : null
 }
 
 /** Pop Up Atlas: „trigger“/„retrigger“ öffnen ein Freispiel-Kapitel ({ atlases, spins, voyage? }). */
@@ -412,6 +423,7 @@ export function parseBetResponse(response, betAmount) {
   if (scatterCount == null && String(bonusFeatureId || '').toLowerCase() === 'fs_epic') {
     scatterCount = 5
   }
+  scatterCount = toScatterTier(scatterCount, response?._stakeEngine?.slotSlug)
 
   const hasRealFsEnter = response?.round?.events?.some((ev) => {
     if (String(ev?.etn || '').toLowerCase() !== 'feature_enter') return false
