@@ -35,7 +35,7 @@ import StatsDisplay from './StatsDisplay'
 import BetList from './BetList'
 import LogViewer from './LogViewer'
 import { logApiCall, saveBonusLog, isSaveBonusLogsEnabled } from '../utils/apiLogger'
-import { saveSlotSpinSample, saveBonusSpinSample, hasEnoughSamplesForSlot } from '../utils/slotSpinSamples'
+import { saveSlotSpinSample, saveBonusSpinSample, saveUndetectedHighWinSample, hasEnoughSamplesForSlot } from '../utils/slotSpinSamples'
 import { notifyBonusHit } from '../utils/notifications'
 import { loadBetHistory, appendBet, recordBetHistoryAudit } from '../utils/betHistoryDb'
 import { CASINO_BET_SESSION_CLEAR_EVENT } from '../utils/casinoBetSession'
@@ -1877,6 +1877,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
           saveSlotSpinSample({ slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount, extraBet, ...placeBetOpts }, response: data, skipIfFull: true })
         }
         if (parsed.isBonus) saveBonusSpinSample({ slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount, extraBet, ...placeBetOpts }, response: data })
+        else saveUndetectedHighWinSample(parsed, { slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount, extraBet, ...placeBetOpts }, response: data })
 
         let winAmount = stopForBonus ? 0 : parsed.winAmount
         // Kein Balance-Delta-Fallback: Vault-Auszahlungen würden als Win erscheinen

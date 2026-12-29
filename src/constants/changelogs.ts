@@ -1,4 +1,8 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.358': [
+    '🐛 Pop Up Last Night und Thumbs Up: Der Bot erkennt einen Bonus jetzt an mehreren Merkmalen (Bonus-Spins, Trigger und Scatter-Zahl). In 1.0.357 wurde eine Runde mit 1324x nicht als Bonus erkannt, der Autospin lief weiter. Lässt sich die Scatter-Zahl nicht lesen, stoppt der Bot sicherheitshalber',
+    '✨ Slots und Bonus Hunt: Gewinne ab 100x ohne erkannten Bonus werden lokal gespeichert, damit sich fehlende Boni nachträglich prüfen lassen',
+  ],
   '1.0.357': [
     '🐛 Pop Up Last Night: Der Bot erkennt jetzt, ob es ein 3er, 4er oder 5er Bonus ist. Bisher fehlte die Scatter-Zahl, deshalb stoppte „Scatter 4+“ auch bei einem 3er',
     '✨ Pop Up Thumbs Up: Die Boni mit 4, 5 und 6 Scattern zählen als Stufe 3, 4 und 5. „Scatter 4+“ stoppt dort also ab 5 Scattern, „5“ bei 6 Scattern. Noch nicht mit einem echten Bonus geprüft',

@@ -135,6 +135,15 @@ export function saveBonusSpinSample({ slotSlug, slotName, providerId, request, r
   doSave().catch((err) => console.warn('[SlotSpinSamples] Bonus save failed:', err))
 }
 
+/** Ab diesem Multi wird ein Gewinn ohne erkannten Bonus gespeichert – oft ein Bonus in unbekanntem Format. */
+const HIGH_WIN_SAMPLE_MULTI = 100
+
+/** Dateiname: slug-highwin-bonus.json */
+export function saveUndetectedHighWinSample(parsed, sample) {
+  if (parsed?.isBonus || !(Number(parsed?.multiplier) >= HIGH_WIN_SAMPLE_MULTI) || !sample?.slotSlug) return
+  saveBonusSpinSample({ ...sample, slotSlug: `${sample.slotSlug}-highwin` })
+}
+
 /**
  * Gibt alle gespeicherten Samples zurück (inkl. Bonus-Samples als slug-bonus).
  * Electron: aus Ordner, sonst localStorage + Bonus localStorage.

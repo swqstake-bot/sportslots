@@ -24,7 +24,7 @@ import { isSlotNoExtraBet, addSlotNoExtraBet } from '../utils/slotExtraBetMemory
 import { loadHasBonusSlugs, toggleHasBonusSlug, removeHasBonusSlug, clearHasBonusSlugs } from '../utils/slotSets'
 import { notifyBonusHit } from '../utils/notifications'
 import { saveBonusLog, isSaveBonusLogsEnabled, setSaveBonusLogsEnabled, exportBonusLogsAsFile, clearBonusLogs } from '../utils/apiLogger'
-import { saveSlotSpinSample, saveBonusSpinSample } from '../utils/slotSpinSamples'
+import { saveSlotSpinSample, saveBonusSpinSample, saveUndetectedHighWinSample } from '../utils/slotSpinSamples'
 import { subscribeToHouseBets } from '../api/stakeRealtimeFacade'
 import { PROVIDERS as PROVIDERS_META } from '../constants/providers'
 import { houseBetSlugMatchesSessionSlug } from '../utils/slotSlugMatching'
@@ -1033,6 +1033,7 @@ export default function BonusHuntControl({
 
           saveSlotSpinSample({ slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount, extraBet: usedExtraBet, ...placeBetOpts }, response: data, skipIfFull: true })
           if (parsed.isBonus) saveBonusSpinSample({ slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount, extraBet: usedExtraBet, ...placeBetOpts }, response: data })
+          else saveUndetectedHighWinSample(parsed, { slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount, extraBet: usedExtraBet, ...placeBetOpts }, response: data })
           if (isSaveBonusLogsEnabled() && parsed.isBonus) {
             saveBonusLog({
               slotSlug: slot.slug,

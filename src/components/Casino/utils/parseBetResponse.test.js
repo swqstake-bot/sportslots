@@ -341,6 +341,39 @@ describe('parseBetResponse', () => {
       expect(result.scatterCount).toBe(expected)
     })
 
+    // Angenommenes Format für 4er/5er: kein trigger, kein bonusEnd (1324x-Runde vom 2026-12-29 wurde nicht erkannt).
+    const withoutTrigger = (sc, kind, slotSlug) => {
+      const state = [
+        { index: 0, type: 'reveal', kind: 'base', board: [['SC']] },
+        { index: 1, type: 'spinEnd', win: 0, total: 0, sc },
+        ...(kind ? [{ index: 2, type: 'reveal', kind, board: [['L1']] }, { index: 3, type: 'spinEnd', win: 0, total: 0, sc: 5 }] : []),
+        { index: 4, type: 'total', win: 0 },
+      ]
+      return createResponse({
+        round: { state, mode: 'base', payoutMultiplier: 0, active: true, events: [{ awa: 0 }] },
+        _stakeEngine: { raw: { round: { state, mode: 'base' } }, winMinor: 0, slotSlug },
+      })
+    }
+
+    it('erkennt 4er ohne trigger-Event an sc und am Bonus-Spin', () => {
+      const viaSpin = parseBetResponse(withoutTrigger(4, 'other', 'popupgaming-pop-up-last-night'), 10)
+      expect(viaSpin).toMatchObject({ isBonus: true, shouldStopOnBonus: true, scatterCount: 4 })
+      const viaSc = parseBetResponse(withoutTrigger(4, null, 'popupgaming-pop-up-last-night'), 10)
+      expect(viaSc).toMatchObject({ isBonus: true, scatterCount: 4 })
+    })
+
+    it('Bonus-Spin ohne lesbare Scatter-Zahl → Bonus ohne Zahl (stoppt immer)', () => {
+      const result = parseBetResponse(withoutTrigger(0, 'other', 'popupgaming-pop-up-last-night'), 10)
+      expect(result.isBonus).toBe(true)
+      expect(result.scatterCount).toBeUndefined()
+    })
+
+    it('zu wenige Scatter sind kein Bonus, andere Studios bleiben unberührt', () => {
+      expect(parseBetResponse(withoutTrigger(2, null, 'popupgaming-pop-up-last-night'), 10).isBonus).toBe(false)
+      expect(parseBetResponse(withoutTrigger(3, null, 'popupgaming-pop-up-thumbs-up'), 10).isBonus).toBe(false)
+      expect(parseBetResponse(withoutTrigger(4, 'other', 'other-studio-game'), 10).isBonus).toBe(false)
+    })
+
     it.each([[4, 3], [5, 4], [6, 5], [7, 5]])('Thumbs Up: %i Scatter → Stufe %i', (n, expected) => {
       const result = parseBetResponse(response(cellsOf(n), 'popupgaming-pop-up-thumbs-up'), 10)
       expect(result.isBonus).toBe(true)

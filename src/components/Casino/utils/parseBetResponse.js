@@ -195,6 +195,34 @@ function stateScatterCount(s) {
 }
 
 /**
+ * Pop Up Gaming: Bonus unabhängig vom Trigger-Event erkennen. Nur der 3er von Last Night ist als echte Antwort
+ * bekannt; eine Runde mit 1324x wurde 2026-12-29 nicht als Bonus erkannt. Signale: ein Spin, der nicht „base“
+ * ist, ein `trigger` oder genug Scatter (`spinEnd.sc`) im auslösenden Spin. Danach zählt nichts mehr mit.
+ */
+function extractPopUpGamingBonus(state, slotSlug) {
+  const slug = String(slotSlug || '').toLowerCase()
+  if (!Array.isArray(state) || !slug.startsWith('popupgaming-')) return null
+  let scatterCount = 0
+  let hasBonusSpin = false
+  for (const s of state) {
+    const type = String(s?.type || '').toLowerCase()
+    if (type === 'reveal' && s?.kind != null && String(s.kind).toLowerCase() !== 'base') {
+      hasBonusSpin = true
+      break
+    }
+    if (type === 'spinend') scatterCount = Math.max(scatterCount, Number(s?.sc) || 0)
+    if (type === 'trigger') {
+      hasBonusSpin = true
+      if (Array.isArray(s?.cells)) scatterCount = Math.max(scatterCount, s.cells.length)
+      break
+    }
+  }
+  const minScatter = slug.includes('thumbs-up') ? 4 : 3
+  if (!hasBonusSpin && scatterCount < minScatter) return null
+  return { bonusFeatureId: 'fs', scatterCount: scatterCount >= minScatter ? scatterCount : null }
+}
+
+/**
  * Pop Up Thumbs Up vergibt die Boni ab 4/5/6 statt 3/4/5 Scattern. Als Stufe 3/4/5 melden, damit
  * „Stopp ab X Scattern“ dort dasselbe bedeutet wie bei den anderen Slots.
  */
@@ -295,9 +323,9 @@ export function parseBetResponse(response, betAmount) {
       if (String(a?.at || '').toLowerCase() === 'activator') hasActivatorOnly = true
     }
   }
-  const stateBonus = extractBonusFeatureFromState(
-    Array.isArray(response?.round?.state) ? response.round.state : response?._stakeEngine?.raw?.round?.state
-  )
+  const bookState = Array.isArray(response?.round?.state) ? response.round.state : response?._stakeEngine?.raw?.round?.state
+  const stateBonus = extractPopUpGamingBonus(bookState, response?._stakeEngine?.slotSlug) ??
+    extractBonusFeatureFromState(bookState)
   const detectors = [
     () => stateBonus?.bonusFeatureId ? { isBonus: true, shouldStopOnBonus: true } : null,
     (r) => (r?.freeRoundOffer || r?.promotionWin) ? { isBonus: true, shouldStopOnBonus: true } : null,
