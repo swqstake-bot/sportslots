@@ -157,24 +157,26 @@ export default function CasinoView() {
   }, [])
   */
 
+  const stopAllCountRef = useRef(0)
   const handleStartAll = useCallback(() => {
+    const stopCount = stopAllCountRef.current
     pushRecentSlots(selectedSlotInstances.map((inst) => inst.slug))
     void (async () => {
       const results = await Promise.all(
         selectedSlotInstances.map(async (inst) => {
           const ref = slotControlRefsMap.current.get(inst.id)
-          if (!ref?.startAutospin) return false
+          if (!ref?.startSession || !ref?.startAutospin) return false
           try {
-            if (typeof ref.startSession === 'function') {
-              await ref.startSession()
-            }
-            void ref.startAutospin()
+            const session = await ref.startSession()
+            if (!session) return false
+            void ref.startAutospin({ session })
             return true
           } catch {
             return false
           }
         })
       )
+      if (stopAllCountRef.current !== stopCount) return
       const failed = results.filter((ok) => !ok).length
       if (failed > 0) {
         showToast(`${failed} slot${failed === 1 ? '' : 's'} need a session`, 'info')
@@ -183,6 +185,7 @@ export default function CasinoView() {
   }, [selectedSlotInstances, showToast])
 
   const handleStopAll = useCallback(() => {
+    stopAllCountRef.current += 1
     selectedSlotInstances.forEach((inst) => {
       const ref = slotControlRefsMap.current.get(inst.id)
       if (ref) ref.stopAll()
@@ -463,7 +466,7 @@ export default function CasinoView() {
       }
       if (item.startRun !== false) {
         Promise.resolve(ref.startSession())
-          .then(() => ref.startAutospin())
+          .then((session) => (session ? ref.startAutospin({ session }) : undefined))
           .catch(() => {
             // ignore start failures, user can start manually
           })

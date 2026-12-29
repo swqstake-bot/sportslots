@@ -40,7 +40,7 @@ import { notifyBonusHit } from '../utils/notifications'
 import { loadBetHistory, appendBet, recordBetHistoryAudit } from '../utils/betHistoryDb'
 import { CASINO_BET_SESSION_CLEAR_EVENT } from '../utils/casinoBetSession'
 import { getSlotCurrency, setSlotCurrency } from '../utils/slotCurrencyConfig'
-import { getSlotBetAmount, setSlotBetAmount, pickClosestBetLevel } from '../utils/slotBetAmountConfig'
+import { getSlotBetAmount, setSlotBetAmount, pickClosestBetLevel, resolveSessionBet, withBetLevel } from '../utils/slotBetAmountConfig'
 import { subscribeHunterSlotTargets, getHunterSlotTargetsSnapshot } from '../utils/hunterSlotTargetsBridge'
 import { useCurrencyRates } from '../hooks/useCurrencyRates'
 import OriginalsProfitChart, { profitsToChartData } from './OriginalsProfitChart'
@@ -273,8 +273,8 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
   const betForHint = initialBetHint != null && initialBetHint > 0
     ? betLevelsForInit.find((b) => b >= initialBetHint) ?? betLevelsForInit[0]
     : null
-  const storedBetResolved = pickClosestBetLevel(betLevelsForInit, getSlotBetAmount(slot.slug))
-  const initialBet = betForHint ?? storedBetResolved ?? (betLevelsForInit[defaultBetIdx] ?? 5000)
+  // Gespeicherten Einsatz unverändert übernehmen: die Platzhalter-Levels (ab 11,00) sind nicht die echten Levels des Slots.
+  const initialBet = betForHint ?? getSlotBetAmount(slot.slug) ?? (betLevelsForInit[defaultBetIdx] ?? 5000)
   const initialCur = (initialTargetCurrency || '').toLowerCase()
   const saved = getSlotCurrency(slot.slug)
   const [sourceCurrency, setSourceCurrency] = useState(
@@ -301,13 +301,24 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
       : session?.slotSlug != null
         ? session.slotSlug
         : null
-  const betLevels =
+  /** Echte Levels der laufenden Session, sonst null (dann darf der Einsatz nicht gerundet werden). */
+  const liveBetLevels =
     session?.betLevels?.length > 0 &&
     (sessionSlugForLevels == null ||
       String(sessionSlugForLevels).toLowerCase() === String(slot.slug).toLowerCase())
       ? session.betLevels
-      : baseBetLevels
+      : null
   const [betAmount, setBetAmount] = useState(initialBet)
+  const betAmountRef = useRef(betAmount)
+  betAmountRef.current = betAmount
+  /** Einsatz vom User gewählt oder schon gespielt → Mindesteinsatz-Vorgabe überschreibt ihn nicht mehr. */
+  const betPinnedRef = useRef(false)
+  const minBetKeyRef = useRef(null)
+  const lastLiveLevelsRef = useRef(null)
+  const levelsKey = `${slot.slug}|${effectiveTarget}`
+  if (liveBetLevels) lastLiveLevelsRef.current = { key: levelsKey, levels: liveBetLevels }
+  const rememberedLevels = lastLiveLevelsRef.current?.key === levelsKey ? lastLiveLevelsRef.current.levels : null
+  const betLevels = liveBetLevels || withBetLevel(rememberedLevels || baseBetLevels, betAmount)
   const [extraBet, setExtraBet] = useState(false)
   const [loading, setLoading] = useState(false)
   const [spinLoading, setSpinLoading] = useState(false)
@@ -381,6 +392,9 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
   isAutospinningRef.current = isAutospinning
   const [autospinProgress, setAutospinProgress] = useState(null)
   const autospinCancelRef = useRef(false)
+  /** Nur der jüngste Autospin-Lauf darf weiterdrehen (Stop all + Start all während eines offenen Spins). */
+  const autospinRunRef = useRef(0)
+  const stopAllEpochRef = useRef(0)
   const sessionRef = useRef(null)
   const spinsSinceRefreshRef = useRef(0)
   const lastBalanceRef = useRef(null)
@@ -730,33 +744,19 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preferredSite, sourceCurrencies, targetCurrencies])
 
-  /** Einsatz aus localStorage (pro Slot) auf aktuelle Levels mappen; bei Slot-Wechsel ohne Speicherung Default. */
+  /** Slot-Wechsel: gespeicherter Einsatz oder Default. Gerundet wird nur auf echte Session-Levels, nie auf Platzhalter. */
   useEffect(() => {
     if (initialBetHint != null && initialBetHint > 0) return
-    if (initialMinBetUsd != null && initialMinBetUsd > 0) return
-    const levels = betLevels
-    if (!levels?.length) return
     const slugChanged = prevSlotSlugRef.current !== slot.slug
     prevSlotSlugRef.current = slot.slug
-
-    const stored = getSlotBetAmount(slot.slug)
-    if (stored != null && Number.isFinite(stored)) {
-      const picked = pickClosestBetLevel(levels, stored)
-      if (picked != null) {
-        setBetAmount(picked)
-        return
-      }
-    }
     if (slugChanged) {
-      const idx = Math.min(4, Math.max(0, levels.length - 1))
-      setBetAmount(levels[idx] ?? 5000)
+      const idx = Math.min(4, Math.max(0, baseBetLevels.length - 1))
+      setBetAmount(getSlotBetAmount(slot.slug) ?? baseBetLevels[idx] ?? 5000)
       return
     }
-    setBetAmount((prev) => {
-      if (levels.includes(prev)) return prev
-      return pickClosestBetLevel(levels, prev) ?? levels[Math.min(4, Math.max(0, levels.length - 1))]
-    })
-  }, [slot.slug, session?.betLevels, betLevels, initialBetHint, initialMinBetUsd])
+    if (!liveBetLevels) return
+    setBetAmount((prev) => pickClosestBetLevel(liveBetLevels, prev) ?? prev)
+  }, [slot.slug, liveBetLevels, baseBetLevels, initialBetHint])
 
   useEffect(() => {
     if (betAmount != null && Number.isFinite(betAmount) && betAmount > 0) {
@@ -765,23 +765,38 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
   }, [slot.slug, betAmount])
 
   /** Mindesteinsatz aus Telegram/Challenge (USD) → kleinstes Level ≥ diesem USD-Wert */
-  useEffect(() => {
-    if (initialBetHint != null && initialBetHint > 0) return
-    if (initialMinBetUsd == null || initialMinBetUsd <= 0) return
-    // Late FX rates (retry) must not change the stake of a running autospin.
-    if (isAutospinningRef.current) return
+  const pickMinBetLevel = (levels) => {
+    if (initialBetHint != null && initialBetHint > 0) return null
+    if (initialMinBetUsd == null || initialMinBetUsd <= 0) return null
     const minCents = Math.round(Number(initialMinBetUsd) * 100)
-    if (!Number.isFinite(minCents) || minCents <= 0) return
-    const levels = session?.betLevels?.length ? session.betLevels : baseBetLevels
-    const sorted = [...levels].sort((a, b) => a - b)
-      const curr = effectiveTarget
-    const pick = sorted.find((lvl) => {
-      const usdMajor = toUsdMajor(lvl, curr)
+    if (!Number.isFinite(minCents) || minCents <= 0) return null
+    const pick = [...levels].sort((a, b) => a - b).find((lvl) => {
+      const usdMajor = toUsdMajor(lvl, effectiveTarget)
       const uc = usdMajor != null && Number.isFinite(usdMajor) ? Math.round(usdMajor * 100) : null
       return typeof uc === 'number' && Number.isFinite(uc) && uc >= minCents
     })
+    return pick ?? null
+  }
+  useEffect(() => {
+    const key = `${slot.slug}|${initialMinBetUsd ?? ''}`
+    if (minBetKeyRef.current !== key) {
+      minBetKeyRef.current = key
+      betPinnedRef.current = false
+    }
+    // Late FX rates (retry) must not change the stake of a running autospin.
+    if (isAutospinningRef.current || betPinnedRef.current || !liveBetLevels) return
+    const pick = pickMinBetLevel(liveBetLevels)
     if (pick != null) setBetAmount(pick)
-  }, [initialBetHint, initialMinBetUsd, slot.slug, session?.betLevels, betLevels, baseBetLevels, effectiveTarget, toUsdMajor])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialBetHint, initialMinBetUsd, slot.slug, liveBetLevels, effectiveTarget, toUsdMajor])
+
+  /** Einsatz für eine frisch gestartete Session: derselbe wie zuletzt, höchstens auf ein echtes Level gerundet. */
+  const resolveBetForSession = (s) =>
+    resolveSessionBet({
+      levels: s?.betLevels,
+      current: betAmountRef.current,
+      minPick: betPinnedRef.current ? null : pickMinBetLevel(s?.betLevels?.length ? s.betLevels : baseBetLevels),
+    })
 
   useEffect(() => {
     const onClear = () => {
@@ -1618,6 +1633,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
       setError('Provider is not implemented.')
       return
     }
+    const stopEpoch = stopAllEpochRef.current
     setLoading(true)
     setError('')
     setProviderWarning('')
@@ -1626,16 +1642,9 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
       const s = await provider.startSession(accessToken, slot.slug, effectiveSource, effectiveTarget, {
         gameName: slot.name,
       })
-      const levels = s.betLevels?.length ? s.betLevels : baseBetLevels
-      if (levels.length) {
-        const stored = getSlotBetAmount(slot.slug)
-        const candidate = stored != null && Number.isFinite(stored) ? stored : betAmount
-        const next =
-          levels.includes(candidate)
-            ? candidate
-            : pickClosestBetLevel(levels, candidate) ?? levels[Math.min(4, Math.max(0, levels.length - 1))]
-        setBetAmount(next)
-      }
+      // „Stop all“ während des Session-Starts: nicht doch noch loslaufen.
+      if (stopAllEpochRef.current !== stopEpoch) return null
+      setBetAmount(resolveBetForSession(s))
       setSession(s)
       setLastResult(null)
       lastBalanceRef.current = s?.initialBalance ?? null
@@ -1732,8 +1741,13 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
     }
   }
 
-  async function handleAutospin() {
-    let currentSession = session
+  /** opts.session: gerade gestartete Session (Start all), damit nicht mit einem alten Stand gespielt wird. */
+  async function handleAutospin(opts) {
+    const runId = ++autospinRunRef.current
+    autospinCancelRef.current = false
+    const isCurrentRun = () => autospinRunRef.current === runId
+    const isCancelled = () => autospinCancelRef.current || !isCurrentRun()
+    let currentSession = opts?.session || session
     if (!currentSession) {
       try {
         currentSession = await handleStartSession()
@@ -1745,12 +1759,17 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
       // Error is set in handleStartSession
       return
     }
+    if (isCancelled()) return
 
     if (autospinCount < 0) {
       setError('Spin count cannot be negative.')
       return
     }
-    autospinCancelRef.current = false
+    const runBet = resolveBetForSession(currentSession)
+    if (pickMinBetLevel(betLevels) != null) betPinnedRef.current = true
+    if (runBet !== betAmountRef.current) setBetAmount(runBet)
+    // Zeitlimit ab Session-Start; nach „Stop all“ ist der alte Wert weg, dann ab jetzt.
+    const runSessionStartAt = (opts?.session ? null : sessionStartAt) ?? Date.now()
     setIsAutospinning(true)
     setPendingBonusOpen(null)
     setAutospinProgress(0)
@@ -1799,7 +1818,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
       }
     }
 
-    while ((autospinCount === 0 || spinsDone < autospinCount) && !autospinCancelRef.current) {
+    while ((autospinCount === 0 || spinsDone < autospinCount) && !isCancelled()) {
       try {
         if (sessionRefreshSpins > 0 && spinsSinceRefresh >= sessionRefreshSpins) {
           let newSession
@@ -1815,6 +1834,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
             })
           }
           currentSession = newSession
+          if (isCancelled()) break
           setSession(newSession)
           spinsSinceRefresh = 0
         }
@@ -1830,15 +1850,15 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
             ? { skipContinueIfBonusMinScatter: autospinMinScatter }
             : {}),
         }
-        const result = await provider.placeBet(currentSession, betAmount, extraBet, false, placeBetOpts)
+        const result = await provider.placeBet(currentSession, runBet, extraBet, false, placeBetOpts)
         const { data, nextSeq, session: updatedSession } = result
         lastAutospinData = data
         const fsGamble = data?._pragmatic?.fsGamble
         if (fsGamble) setProviderWarning(`Spin ${spinsDone + 1}: ${describeFsGamble(fsGamble)}`)
         currentSession = updatedSession || { ...currentSession, seq: nextSeq }
-        sessionRef.current = currentSession
+        if (isCurrentRun()) sessionRef.current = currentSession
         spinsSinceRefresh += 1
-        const effectiveBet = getEffectiveBetAmount(betAmount, extraBet, slot.slug, currentSession)
+        const effectiveBet = getEffectiveBetAmount(runBet, extraBet, slot.slug, currentSession)
         const parsed = parseBetResponse(data, effectiveBet)
         const bonusMeetsScatter = autospinMinScatter <= 0 ||
           (parsed.scatterCount != null && parsed.scatterCount >= autospinMinScatter) ||
@@ -1865,19 +1885,19 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
           saveBonusLog({
             slotSlug: slot.slug,
             slotName: slot.name,
-            betAmount,
+            betAmount: runBet,
             effectiveBet,
-            request: { betAmount, extraBet },
+            request: { betAmount: runBet, extraBet },
             response: data,
             parsed: { isBonus: parsed.isBonus, scatterCount: parsed.scatterCount, bonusFeatureId: parsed.bonusFeatureId },
           })
           triggerLogRefresh()
         }
         if (!slotHasFullSamplesRef.current) {
-          saveSlotSpinSample({ slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount, extraBet, ...placeBetOpts }, response: data, skipIfFull: true })
+          saveSlotSpinSample({ slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount: runBet, extraBet, ...placeBetOpts }, response: data, skipIfFull: true })
         }
-        if (parsed.isBonus) saveBonusSpinSample({ slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount, extraBet, ...placeBetOpts }, response: data })
-        else saveUndetectedHighWinSample(parsed, { slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount, extraBet, ...placeBetOpts }, response: data })
+        if (parsed.isBonus) saveBonusSpinSample({ slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount: runBet, extraBet, ...placeBetOpts }, response: data })
+        else saveUndetectedHighWinSample(parsed, { slotSlug: slot.slug, slotName: slot.name, providerId: slot.providerId, request: { betAmount: runBet, extraBet, ...placeBetOpts }, response: data })
 
         let winAmount = stopForBonus ? 0 : parsed.winAmount
         // Kein Balance-Delta-Fallback: Vault-Auszahlungen würden als Win erscheinen
@@ -1894,6 +1914,8 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
         const lossThresholdUsd = Math.max(0, autospinStopLossValue)
 
         if (stopForBonus) {
+          // Bonus im letzten Spin vor „Stop all“: auch ein inzwischen neu gestarteter Lauf darf nicht darüber hinweg drehen.
+          autospinCancelRef.current = true
           if (isStakeEngine) {
             recordAutospinStopBet({ ...parsed, winAmount: 0, stoppedBonus: true }, { stoppedBonus: true })
           }
@@ -1962,7 +1984,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
           triggerLogRefresh()
           break
         }
-        if (autospinStopOnMinutes && sessionStartAt && Math.floor((Date.now() - sessionStartAt) / 60000) >= Math.max(1, autospinStopMinutes || 0)) {
+        if (autospinStopOnMinutes && Math.floor((Date.now() - runSessionStartAt) / 60000) >= Math.max(1, autospinStopMinutes || 0)) {
           recordAutospinStopBet({ ...parsed, winAmount })
           setError(`Autospin stopped: time limit reached after ${spinsDone + 1} spin(s)`)
           triggerLogRefresh()
@@ -1981,14 +2003,14 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
           }
         }
 
-        updateStatsFromResult(data, betAmount, extraBet)
+        updateStatsFromResult(data, runBet, extraBet)
         spinsDone += 1
         if (hasBetUsd && hasWinUsd) {
           aggWageredUsd += betUsd
           aggWonUsd += winUsd
         }
 
-        if (seedOptsActive && !autospinCancelRef.current) {
+        if (seedOptsActive && !isCancelled()) {
           spinsSinceSeed += 1
           if (isWin) winsSinceSeed += 1
           else lossesSinceSeed += 1
@@ -2048,6 +2070,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
               })
               if (rotated?.ok && rotated.session) {
                 currentSession = rotated.session
+                if (!isCurrentRun()) break
                 sessionRef.current = currentSession
                 setSession(rotated.session)
                 spinsSinceRefresh = 0
@@ -2061,25 +2084,27 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
           }
         }
 
+        if (!isCurrentRun()) break
         if (spinsDone % 4 === 0 || (autospinCount > 0 && spinsDone === autospinCount)) {
           setSession(currentSession)
           setAutospinProgress(spinsDone)
         }
       } catch (err) {
+        if (!isCurrentRun()) break
         const msg = err?.userMessage || err?.message || 'Spin failed'
         setError(`${msg} (nach ${spinsDone} Spins)`)
         if (err?.retryable) setProviderWarning('Autospin used retry mode due to provider latency.')
         if (err?.sessionClosed) setSession(null)
-        logApiCall({ type: `${slot.providerId}/autospin`, endpoint: 'placeBet', request: { betAmount }, response: null, error: msg, durationMs: null })
+        logApiCall({ type: `${slot.providerId}/autospin`, endpoint: 'placeBet', request: { betAmount: runBet }, response: null, error: msg, durationMs: null })
         triggerLogRefresh()
         break
       }
 
-      if ((autospinCount === 0 || spinsDone < autospinCount) && !autospinCancelRef.current) {
+      if ((autospinCount === 0 || spinsDone < autospinCount) && !isCancelled()) {
         const delayMs = Math.max(0, Math.min(60_000, Number(autospinDelayMs) || 0))
         if (delayMs > 0) {
           const end = Date.now() + delayMs
-          while (Date.now() < end && !autospinCancelRef.current) {
+          while (Date.now() < end && !isCancelled()) {
             await new Promise((r) => setTimeout(r, Math.min(50, end - Date.now())))
           }
         } else {
@@ -2088,12 +2113,17 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
       }
     }
 
+    // Von „Stop all“ beendet oder durch neuen Lauf ersetzt: dessen Session und Anzeige nicht überschreiben.
+    if (!isCurrentRun()) {
+      triggerLogRefresh()
+      return
+    }
     setSession(currentSession)
     if (lastAutospinData) setLastResult(lastAutospinData)
     setIsAutospinning(false)
     setAutospinProgress(null)
     triggerLogRefresh()
-    if (autospinCount > 0 && spinsDone === autospinCount && !autospinCancelRef.current) {
+    if (autospinCount > 0 && spinsDone === autospinCount && !isCancelled()) {
       setError('')
     }
   }
@@ -2104,6 +2134,8 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
 
   function handleStopAll() {
     autospinCancelRef.current = true
+    autospinRunRef.current += 1
+    stopAllEpochRef.current += 1
     setIsAutospinning(false)
     setAutospinProgress(null)
     setSession(null)
@@ -2162,11 +2194,8 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
       setSlotCurrency(slot.slug, { target: s.targetCurrency })
     }
     if (s.betAmount != null) {
-      const levels = session?.betLevels?.length ? session.betLevels : baseBetLevels
-      const clamped = levels.includes(s.betAmount)
-        ? s.betAmount
-        : levels.reduce((best, l) => (Math.abs(l - s.betAmount) < Math.abs(best - s.betAmount) ? l : best), levels[0])
-      setBetAmount(clamped)
+      betPinnedRef.current = true
+      setBetAmount(pickClosestBetLevel(liveBetLevels || rememberedLevels, s.betAmount) ?? s.betAmount)
     }
     if (s.extraBet != null) setExtraBet(!!s.extraBet)
     if (s.autospinCount != null) setAutospinCount(Math.max(0, s.autospinCount))
@@ -2214,7 +2243,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
     getSettings,
     applySettings,
     getWorkbenchSession: buildWorkbenchSessionPayload,
-  }), [accessToken, slot.slug, effectiveSource, effectiveTarget, provider, betLevels, baseBetLevels, session?.betLevels, sourceCurrency, targetCurrency, betAmount, extraBet, autospinCount, autospinDelayMs, autospinStopOnBonus, autospinMinScatter, fsGambleTarget, autospinStopOnMulti, autospinStopMultiOnlyAt010Usd, autospinStopMultiplier, autospinStopOnWin, autospinStopOnLoss, autospinStopOnStreak, autospinStopStreakCount, autospinStopStreakType, sessionRefreshSpins, seedChangeAfterSpins, seedChangeOnMultiplier, seedChangeAfterWins, seedChangeAfterLosses, seedChangeAfterWinStreak, seedChangeAfterLossStreak, seedResetOnLoss, rgsClientSeed, buildWorkbenchSessionPayload])
+  }), [accessToken, slot.slug, effectiveSource, effectiveTarget, provider, betLevels, baseBetLevels, session?.betLevels, sourceCurrency, targetCurrency, betAmount, extraBet, autospinCount, autospinDelayMs, autospinStopOnBonus, autospinMinScatter, fsGambleTarget, autospinStopOnMulti, autospinStopMultiOnlyAt010Usd, autospinStopMultiplier, autospinStopOnWin, autospinStopOnLoss, autospinStopOnStreak, autospinStopStreakCount, autospinStopStreakType, autospinStopOnProfit, autospinStopProfitValue, autospinStopOnNetLoss, autospinStopLossValue, autospinStopOnMinutes, autospinStopMinutes, initialMinBetUsd, sessionRefreshSpins, seedChangeAfterSpins, seedChangeOnMultiplier, seedChangeAfterWins, seedChangeAfterLosses, seedChangeAfterWinStreak, seedChangeAfterLossStreak, seedResetOnLoss, rgsClientSeed, buildWorkbenchSessionPayload])
 
   if (!provider) {
     return (
@@ -2324,7 +2353,7 @@ const SlotControl = forwardRef(function SlotControl({ slot, accessToken, compact
           </div>
         )}
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-          <select value={betAmount} onChange={(e) => setBetAmount(Number(e.target.value))} style={{ ...STYLES.select, minWidth: 110, flex: 'none' }} title="Stake">
+          <select value={betAmount} onChange={(e) => { betPinnedRef.current = true; setBetAmount(Number(e.target.value)) }} style={{ ...STYLES.select, minWidth: 110, flex: 'none' }} title="Stake">
             {betLevels.map((v) => <option key={v} value={v}>{formatBetLabel(v, effectiveTarget, (providerMeta?.betDisplayDivisor && (!Array.isArray(providerMeta?.betDisplayDivisorSlots) || providerMeta.betDisplayDivisorSlots.includes(slot?.slug))) ? { displayDivisor: providerMeta.betDisplayDivisor } : undefined)}</option>)}
           </select>
           <label style={{ ...STYLES.checkboxRow, cursor: 'pointer', fontSize: '0.8rem' }}>

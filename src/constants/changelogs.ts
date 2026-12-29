@@ -1,4 +1,9 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.359': [
+    '🐛 Slots: „Stop all“ und danach „Start all“ spielt jetzt mit genau demselben Einsatz weiter. Bisher sprang der Einsatz beim Stoppen auf einen Platzhalter (z. B. von 0,20 auf 11,00, bei Pragmatic auf 5,00) und der nächste Start lief damit. Bitte die Einsätze nach dem Update einmal prüfen, denn falsch gespeicherte Werte bleiben stehen',
+    '🐛 Slots: Der Einsatz bleibt auch nach einem Neustart der App erhalten. Läuft derselbe Slot mehrfach, behält jedes Fenster seinen eigenen Einsatz bei Stop all und Start all',
+    '🐛 Slots: Wer „Start all“ drückt, während noch ein Spin offen ist, startet den Autospin nicht mehr doppelt. „Stop all“ greift auch, wenn die Session gerade erst startet. Das Zeitlimit gilt nach „Start all“ wieder',
+  ],
   '1.0.358': [
     '🐛 Pop Up Last Night und Thumbs Up: Der Bot erkennt einen Bonus jetzt an mehreren Merkmalen (Bonus-Spins, Trigger und Scatter-Zahl). In 1.0.357 wurde eine Runde mit 1324x nicht als Bonus erkannt, der Autospin lief weiter. Lässt sich die Scatter-Zahl nicht lesen, stoppt der Bot sicherheitshalber',
     '✨ Slots und Bonus Hunt: Gewinne ab 100x ohne erkannten Bonus werden lokal gespeichert, damit sich fehlende Boni nachträglich prüfen lassen',

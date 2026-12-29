@@ -50,3 +50,25 @@ export function pickClosestBetLevel(levels, target) {
   if (levels.includes(target)) return target
   return levels.reduce((best, l) => (Math.abs(l - target) < Math.abs(best - target) ? l : best), levels[0])
 }
+
+/**
+ * Einsatz für eine neue Session: Mindesteinsatz-Vorgabe, sonst der bisherige Einsatz.
+ * Ohne echte Levels bleibt er unverändert.
+ * @param {{ levels?: number[] | null, current: number, minPick?: number | null }} opts
+ * @returns {number}
+ */
+export function resolveSessionBet({ levels, current, minPick = null }) {
+  if (minPick != null) return minPick
+  return pickClosestBetLevel(levels, current) ?? current
+}
+
+/**
+ * Levels für die Auswahl, ergänzt um den aktuellen Einsatz, falls er fehlt.
+ * @param {number[]} levels
+ * @param {number} amount
+ * @returns {number[]}
+ */
+export function withBetLevel(levels, amount) {
+  if (!Number.isFinite(amount) || amount <= 0 || levels.includes(amount)) return levels
+  return [...levels, amount].sort((a, b) => a - b)
+}
