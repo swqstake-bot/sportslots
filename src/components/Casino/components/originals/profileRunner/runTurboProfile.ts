@@ -1,7 +1,8 @@
-﻿/**
+/**
  * Turbo mode: fire bets in parallel without waiting for each API response.
  * Best for flat-bet wagering on single-shot originals (dice, limbo, plinko, …).
  */
+import { hasStakeRate, missingRateMessage } from '../../../../../utils/stakeRate'
 import { placeOriginalsBet } from '../engine/placeOriginalsBet'
 import { resolveOriginalsRoundUsd, buildPlacementContext } from '../engine/originalsRoundResult'
 import { checkWorkbenchStops } from '../engine/workbenchStops'
@@ -23,6 +24,7 @@ import {
   publishPacksProgress,
 } from '../../../utils/packsProgress'
 import { isGoldCoinCurrency } from '../../../utils/currencyMeta'
+import { getT } from '../../../../../i18n/useT'
 
 function optFrom(opts: Record<string, unknown>, key: string, fallback: number): number {
   const v = opts[key]
@@ -43,6 +45,8 @@ function usdToCurrencyAmount(usd: number, currency: string, usdRates?: Record<st
   return usd
 }
 
+const TURBO_MAX_BET_ERRORS = 8
+
 export type TurboSettings = {
   fireIntervalMs: number
   maxInFlight: number
@@ -59,7 +63,12 @@ export async function runTurboProfile(
 ): Promise<void> {
   const game = String(options.game || 'dice').toLowerCase()
   if (!isTurboCompatibleGame(game)) {
-    callbacks.onLog?.(`Turbo not supported for ${game} — use normal mode.`)
+    callbacks.onLog?.(getT()(`Turbo gibt es für ${game} nicht.`, `Turbo is not available for ${game}.`))
+    return
+  }
+
+  if (!hasStakeRate(currency || 'usdc', usdRates)) {
+    callbacks.onLog?.(missingRateMessage(currency))
     return
   }
 
@@ -97,7 +106,7 @@ export async function runTurboProfile(
 
   if (huntPacksCards) {
     callbacks.onLog?.(
-      `Hunt packs cards (turbo) — stake ${huntPacksStake} ${cur.toUpperCase()} until ${PACKS_TOTAL_CARDS} cards (or Stop)`
+      getT()(`Sammelt Karten mit Turbo und ${huntPacksStake} ${cur.toUpperCase()}, bis alle ${PACKS_TOTAL_CARDS} da sind.`, `Collecting cards with Turbo at ${huntPacksStake} ${cur.toUpperCase()} until all ${PACKS_TOTAL_CARDS} are found.`)
     )
     try {
       const prog = await fetchPacksProgress()
@@ -107,16 +116,16 @@ export async function runTurboProfile(
       const rem = packsRemaining(prog.collected)
       callbacks.onLog?.(
         rem > 0
-          ? `Packs: ${prog.collected}/${PACKS_TOTAL_CARDS} — ${rem} remaining`
-          : `Packs: collection already complete (${prog.collected}/${PACKS_TOTAL_CARDS})`
+          ? getT()(`Karten: ${prog.collected} von ${PACKS_TOTAL_CARDS}, ${rem} fehlen.`, `Cards: ${prog.collected} of ${PACKS_TOTAL_CARDS}, ${rem} missing.`)
+          : getT()(`Die Sammlung ist schon vollständig.`, `The collection is already complete.`)
       )
       if (isPacksCollectionComplete(prog.collected)) {
-        callbacks.onLog?.('Stop: packs collection complete')
+        callbacks.onLog?.(getT()('Gestoppt, alle Karten sind da.', 'Stopped, all cards are collected.'))
         return
       }
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e)
-      callbacks.onLog?.(`Packs progress fetch failed: ${msg.slice(0, 120)}`)
+      callbacks.onLog?.(getT()(`Stand der Sammlung nicht abrufbar: ${msg.slice(0, 120)}`, `Collection progress unavailable: ${msg.slice(0, 120)}`))
     }
   }
 
@@ -174,15 +183,15 @@ export async function runTurboProfile(
 
   const checkStop = (): boolean => {
     if (stopOnProfit > 0 && profitUsd >= stopOnProfit) {
-      callbacks.onLog?.(`Stop: profit $${profitUsd.toFixed(4)}`)
+      callbacks.onLog?.(getT()(`Gestoppt: ${profitUsd.toFixed(4)} $ Gewinn`, `Stopped: profit of $${profitUsd.toFixed(4)}`))
       return true
     }
     if (stopOnLoss > 0 && profitUsd <= -stopOnLoss) {
-      callbacks.onLog?.(`Stop: loss $${Math.abs(profitUsd).toFixed(4)}`)
+      callbacks.onLog?.(getT()(`Gestoppt: ${Math.abs(profitUsd).toFixed(4)} $ Verlust`, `Stopped: loss of $${Math.abs(profitUsd).toFixed(4)}`))
       return true
     }
     if (stopOnTotalWagered > 0 && totalWageredUsd >= stopOnTotalWagered) {
-      callbacks.onLog?.(`Stop: wagered $${totalWageredUsd.toFixed(2)}`)
+      callbacks.onLog?.(getT()(`Gestoppt: ${totalWageredUsd.toFixed(2)} $ Umsatz`, `Stopped: $${totalWageredUsd.toFixed(2)} wagered`))
       return true
     }
     const stopReason = checkWorkbenchStops(workbenchOptions, {
@@ -197,7 +206,7 @@ export async function runTurboProfile(
       b2bStreak: 0,
     })
     if (stopReason) {
-      callbacks.onLog?.(`Stop: ${stopReason}`)
+      callbacks.onLog?.(getT()(`Gestoppt: ${stopReason}`, `Stopped: ${stopReason}`))
       return true
     }
     return false
@@ -206,20 +215,21 @@ export async function runTurboProfile(
   let effectiveFireIntervalMs = turbo.fireIntervalMs
   let effectiveMaxInFlight = turbo.maxInFlight
   let rateLimitHits = 0
+  let betErrorsInRow = 0
 
   callbacks.onLog?.(
-    `Turbo ⚡ — max ${effectiveMaxInFlight} in flight, interval ${effectiveFireIntervalMs}ms (~${turboSpawnRatePerSec(effectiveFireIntervalMs).toFixed(1)}/s spawn, flat bet $${effectiveInitialBetUsd.toFixed(4)})`
+    getT()(`Turbo: bis zu ${effectiveMaxInFlight} gleichzeitig, etwa ${turboSpawnRatePerSec(effectiveFireIntervalMs).toFixed(1)} pro Sekunde, Einsatz immer ${effectiveInitialBetUsd.toFixed(4)} $.`, `Turbo: up to ${effectiveMaxInFlight} at once, about ${turboSpawnRatePerSec(effectiveFireIntervalMs).toFixed(1)} per second, stake always $${effectiveInitialBetUsd.toFixed(4)}.`)
   )
 
-  const handleRateLimit = async (msg: string) => {
+  const handleRateLimit = async () => {
     rateLimitHits++
     effectiveFireIntervalMs = Math.min(500, effectiveFireIntervalMs + TURBO_RATE_LIMIT_INTERVAL_BUMP_MS)
     effectiveMaxInFlight = Math.max(1, effectiveMaxInFlight - 1)
     callbacks.onLog?.(
-      `Rate limited — slowing turbo to ${effectiveFireIntervalMs}ms / ${effectiveMaxInFlight} in flight (${msg.slice(0, 80)})`
+      getT()(`Stake bremst, Turbo wird langsamer: ${effectiveFireIntervalMs} ms, ${effectiveMaxInFlight} gleichzeitig.`, `Stake limits requests, Turbo slows down: ${effectiveFireIntervalMs} ms, ${effectiveMaxInFlight} at once.`)
     )
     if (rateLimitHits >= 2) {
-      callbacks.onLog?.(`Rate limit pause ${TURBO_RATE_LIMIT_COOLDOWN_MS / 1000}s`)
+      callbacks.onLog?.(getT()(`${TURBO_RATE_LIMIT_COOLDOWN_MS / 1000} s Pause, Stake bremst.`, `Pausing ${TURBO_RATE_LIMIT_COOLDOWN_MS / 1000}s, Stake limits requests.`))
       await sleep(TURBO_RATE_LIMIT_COOLDOWN_MS)
       rateLimitHits = 0
     }
@@ -240,11 +250,14 @@ export async function runTurboProfile(
       game,
       initialBetSize: betSizeUsd,
       betSize: betSizeUsd,
+      // Das Ziel gilt, nicht eine übrig gebliebene Zahl aus einem älteren Profil.
+      ...(game === 'dice' && Number(workbenchOptions.targetMultiplier) > 1 ? { rollUnder: 99 / Number(workbenchOptions.targetMultiplier) } : {}),
       ...(huntPacksCards ? { numberOfBets: 0 } : {}),
     }
 
     void placeOriginalsBet(game, betOpts as Record<string, unknown>, amountMajor, cur, signal, callbacks.onLog)
       .then((placed) => {
+        betErrorsInRow = 0
         houseBetBridge.linkBetApiId(
           betIndex,
           placed.betApi?.id ?? placed.betApi?.betApiId ?? placed.betIid
@@ -342,21 +355,31 @@ export async function runTurboProfile(
               }
               if (isPacksCollectionComplete(collected)) {
                 callbacks.onLog?.(
-                  `Stop: packs collection complete (${collected}/${PACKS_TOTAL_CARDS})`
+                  getT()(`Gestoppt, alle Karten sind da.`, `Stopped, all cards are collected.`)
                 )
                 stopped = true
               }
             }
           }
           if (checkStop()) stopped = true
+          else if (win && signal.stopOnNextWin && !stopped) {
+            stopped = true
+            callbacks.onLog?.(getT()('Gestoppt nach dem Gewinn.', 'Stopped after the win.'))
+          }
         })
       })
       .catch(async (e: unknown) => {
         const msg = e instanceof Error ? e.message : String(e)
         if (isRateLimitError(e)) {
-          await handleRateLimit(msg)
+          await handleRateLimit()
         } else {
-          callbacks.onLog?.(`Turbo bet error: ${msg.slice(0, 120)}`)
+          callbacks.onLog?.(getT()(`Einsatz abgelehnt: ${msg.slice(0, 120)}`, `Bet rejected: ${msg.slice(0, 120)}`))
+          betErrorsInRow++
+          // Sonst feuert Turbo bei leerem Guthaben oder Netzfehler endlos weiter.
+          if (!stopped && (/insufficient|balance|not enough/i.test(msg) || betErrorsInRow >= TURBO_MAX_BET_ERRORS)) {
+            stopped = true
+            callbacks.onLog?.(getT()(`Gestoppt: ${msg.slice(0, 120)}`, `Stopped: ${msg.slice(0, 120)}`))
+          }
         }
       })
       .finally(() => {
@@ -366,8 +389,8 @@ export async function runTurboProfile(
 
   try {
     while (!signal.cancelled && !stopped) {
-      const completed = wins + losses
-      if (numberOfBets > 0 && completed >= numberOfBets && inFlight === 0) break
+      // Nach gesetzten, nicht nach gewerteten Runden: eine fehlgeschlagene Runde ließe den Lauf sonst hängen.
+      if (numberOfBets > 0 && rollNumber >= numberOfBets && inFlight === 0) break
       if (numberOfBets > 0 && rollNumber >= numberOfBets && inFlight > 0) {
         await sleep(20)
         continue
@@ -391,6 +414,6 @@ export async function runTurboProfile(
     await processChain
   } finally {
     houseBetBridge.dispose()
-    callbacks.onLog?.(`Turbo finished — ${wins + losses} bets resolved.`)
+    callbacks.onLog?.(getT()(`Turbo fertig, ${wins + losses} Einsätze.`, `Turbo finished, ${wins + losses} bets.`))
   }
 }

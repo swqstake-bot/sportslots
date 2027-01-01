@@ -58,5 +58,3 @@ export function getEffectiveBetAmount(baseBet, extraBet, slotSlug = null, sessio
   return baseBet * mult
 }
 
-export const BET_SCHEMA = { casino:{type:'text',required:true}, username:{type:'text',required:true}, game:{type:'text',required:true}, provider:{type:'text',required:true}, currency:{type:'text',required:true}, bet_size:{type:'numeric',required:true}, payout:{type:'numeric',required:true}, multiplier:{type:'numeric',required:true}, created_at:{type:'numeric',required:true}, fiat_currency:{type:'text',required:false}, fiat_bet_size:{type:'numeric',required:false}, fiat_payout:{type:'numeric',required:false}, casino_id_public:{type:'text',required:false}, casino_id_internal:{type:'text',required:false} }
-

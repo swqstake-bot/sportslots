@@ -14,7 +14,9 @@ vi.mock('zustand', async (importOriginal) => {
   return {
     ...actual,
     // Evaluate selectors outside React while exercising the real store transitions.
-    create: <T,>(initialize: StateCreator<T>) => {
+    create: <T,>(initialize?: StateCreator<T>) => {
+      // create<T>()(…) für Stores mit persist
+      if (!initialize) return actual.create();
       const store = actual.create(initialize);
       const selectState = <U,>(select: (state: T) => U) => select(store.getState());
       return Object.assign(selectState, store);

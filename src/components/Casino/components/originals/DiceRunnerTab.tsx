@@ -4,9 +4,12 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useWorkspaceSessionStatus } from '../../../../hooks/useWorkspaceSessionStatus'
+import { hasStakeRate, missingRateMessage } from '../../../../utils/stakeRate'
+import { useRunControl } from '../../../../engine/runControls'
 import { fetchCurrencyRates } from '../../api/stakeChallenges'
-import { Button } from '../ui/Button'
-import OriginalsProfitChart, { profitsToChartData } from '../OriginalsProfitChart'
+import { Chart, Check, Fact, Num, Row } from '../../../Pult/kit'
+import { addToSeries, emptySeries, type Series } from '../../../../utils/series'
+import { formatClock, formatFine, formatFineUsd, formatTimes } from '../../../Pult/pultFormat'
 import { runDiceRunner, type DiceRunnerConfig } from './diceRunner/runDiceRunner'
 import { loadDiceRunnerConfig, saveDiceRunnerConfig } from './diceRunner/diceRunnerPersistence'
 import { useCasinoBetListReset } from '../../utils/casinoBetSession'
@@ -17,6 +20,7 @@ import {
 } from './diceRunner/diceRunnerBalance'
 import { refreshWalletBalances, walletBalanceMajor } from '../../../../utils/walletBalance'
 import WorkbenchCurrencySelect from './workbench/WorkbenchCurrencySelect'
+import { getT, useT } from '../../../../i18n/useT'
 
 interface BetRow {
   spin: number
@@ -33,6 +37,7 @@ function sleep(ms: number) {
 }
 
 export default function DiceRunnerTab() {
+  const tr = useT()
   const saved = loadDiceRunnerConfig()
   const [betUsd, setBetUsd] = useState(String(saved.betUsd))
   const [targetMultiplier, setTargetMultiplier] = useState(String(saved.targetMultiplier))
@@ -57,7 +62,7 @@ export default function DiceRunnerTab() {
   const [waitingForBalance, setWaitingForBalance] = useState(false)
   const [error, setError] = useState('')
   useWorkspaceSessionStatus('originals-dice-runner', {
-    source: 'originals', label: 'Dice · Legacy Runner',
+    source: 'originals', label: 'Dice Runner',
     state: waitingForBalance ? 'waiting' : running ? 'running' : error ? 'error' : null,
     currency, destination: { view: 'casino', casinoMode: 'originals' },
   })
@@ -70,9 +75,11 @@ export default function DiceRunnerTab() {
     lastMulti: number
     vaultedUsd: number
   } | null>(null)
-  const [chartData, setChartData] = useState<{ index: number; profit: number }[]>([])
+  const [chart, setChart] = useState<Series>(emptySeries)
   const signalRef = useRef({ cancelled: false })
   const manualStopRef = useRef(false)
+  /** Kennung des aktuellen Laufs: ein beendeter Lauf darf den neuen nicht mehr anfassen. */
+  const runIdRef = useRef(0)
   const sessionSpinRef = useRef(0)
 
   useEffect(() => {
@@ -119,15 +126,16 @@ export default function DiceRunnerTab() {
   ])
 
   const addLog = useCallback((msg: string) => {
-    setLogLines((prev) => [`[${new Date().toLocaleTimeString()}] ${msg}`, ...prev].slice(0, 100))
+    setLogLines((prev) => [`[${formatClock()}] ${msg}`, ...prev].slice(0, 100))
   }, [])
 
   const clearDiceRunSession = useCallback(() => {
+    runIdRef.current += 1
     manualStopRef.current = true
     signalRef.current.cancelled = true
     setRunning(false)
     setBetList([])
-    setChartData([])
+    setChart(emptySeries())
     setStats(null)
     setLogLines([])
   }, [])
@@ -155,20 +163,20 @@ export default function DiceRunnerTab() {
       vaultPercent,
     }
     if (!(cfg.betUsd > 0)) {
-      setError('Bet ($) must be greater than 0.')
+      setError(getT()('Der Einsatz muss größer als 0 sein.', 'The stake must be greater than 0.'))
       return null
     }
     if (cfg.twoPhaseHunt) {
       if (!(cfg.huntMultiplier >= 1.01)) {
-        setError('Hunt multiplier must be at least 1.01.')
+        setError(getT()('Der Jagd-Multiplikator muss mindestens 1,01 sein.', 'Hunt multiplier must be at least 1.01.'))
         return null
       }
       if (!(cfg.endHuntMultiplier >= 1.01)) {
-        setError('End-hunt multiplier must be at least 1.01.')
+        setError(getT()('Der End-Multiplikator muss mindestens 1,01 sein.', 'The final multiplier must be at least 1.01.'))
         return null
       }
     } else if (!(cfg.targetMultiplier >= 1.01)) {
-      setError('Target multiplier must be at least 1.01.')
+      setError(getT()('Der Ziel-Multiplikator muss mindestens 1,01 sein.', 'Target multiplier must be at least 1.01.'))
       return null
     }
     return cfg
@@ -196,37 +204,43 @@ export default function DiceRunnerTab() {
     const cfg = buildConfig()
     if (!cfg) return
 
+    const runId = ++runIdRef.current
     setError('')
     setRunning(true)
     setWaitingForBalance(false)
     manualStopRef.current = false
     signalRef.current = { cancelled: false }
     setBetList([])
-    setChartData([])
+    setChart(emptySeries())
     setStats(null)
     sessionSpinRef.current = 0
 
-    addLog('Loading exchange rates…')
+    addLog(getT()('Wechselkurse werden geladen …', 'Loading exchange rates…'))
     let usdRates: Record<string, number> = {}
     try {
       usdRates = (await fetchCurrencyRates('')) ?? {}
-      if (Object.keys(usdRates).length > 0) addLog('FX loaded — stake size in USD.')
     } catch {
-      addLog('FX not loaded — using 1:1 fallback.')
+      /* hasStakeRate entscheidet unten */
+    }
+    if (runIdRef.current !== runId) return
+    if (!hasStakeRate(cfg.currency, usdRates)) {
+      setError(missingRateMessage(cfg.currency))
+      setRunning(false)
+      return
     }
 
     try {
       await refreshWalletBalances()
     } catch {
-      addLog('Wallet refresh failed — using cached balances.')
+      addLog(getT()('Guthaben nicht abrufbar, es gilt der letzte bekannte Stand.', 'Balance unavailable, using the last known one.'))
     }
 
     let sessionIndex = 0
 
     try {
-      while (!manualStopRef.current) {
+      while (!manualStopRef.current && runIdRef.current === runId) {
       if (sessionIndex > 0) {
-        addLog(`Starting session #${sessionIndex + 1}…`)
+        addLog(getT()(`Lauf ${sessionIndex + 1} startet …`, `Starting run ${sessionIndex + 1} …`))
       }
 
       signalRef.current = { cancelled: false }
@@ -249,7 +263,7 @@ export default function DiceRunnerTab() {
                 phase: r.phase,
               },
             ])
-            setChartData((prev) => [...prev.slice(-299), { index: r.spin, profit: r.profitUsd }])
+            setChart((prev) => addToSeries(prev, r.profitUsd))
           },
           onStats: (s) => {
             setStats({
@@ -265,41 +279,42 @@ export default function DiceRunnerTab() {
         usdRates
       )
 
+      if (runIdRef.current !== runId) break
       if (manualStopRef.current) {
-        addLog('Session stopped manually.')
+        addLog(getT()('Von Hand gestoppt.', 'Stopped by hand.'))
         break
       }
 
       if (reason === 'hit') {
-        addLog('Session ended — target multiplier hit.')
+        addLog(getT()('Fertig, Ziel-Multiplikator getroffen.', 'Done, target multiplier hit.'))
         if (cfg.autoRerun && cfg.stopOnTargetHit) {
-          addLog('Auto rerun stopped — target hit.')
+          addLog(getT()('Kein weiterer Lauf, das Ziel ist getroffen.', 'No further run, the target was hit.'))
         }
         break
       }
 
       if (reason === 'moonshot_win') {
-        addLog(`Session ended — End-Hunt ${cfg.endHuntMultiplier}× getroffen!`)
+        addLog(getT()(`Fertig, End-Multiplikator ${cfg.endHuntMultiplier}× getroffen.`, `Done, final multiplier ${cfg.endHuntMultiplier}× hit.`))
         break
       }
 
-      if (reason === 'balance') addLog('Session ended — insufficient balance.')
-      else if (reason === 'error') addLog('Session ended — error.')
-      else if (reason === 'stopped') addLog('Session stopped.')
+      if (reason === 'balance') addLog(getT()('Gestoppt, das Guthaben reicht nicht.', 'Stopped, balance too low.'))
+      else if (reason === 'error') addLog(getT()('Mit einem Fehler beendet.', 'Ended with an error.'))
+      else if (reason === 'stopped') addLog(getT()('Gestoppt.', 'Stopped.'))
 
       if (reason === 'stopped' || !cfg.autoRerun || reason !== 'balance') break
 
       setWaitingForBalance(true)
-      addLog('Auto rerun: waiting for sufficient balance…')
+      addLog(getT()('Wartet auf genug Guthaben …', 'Waiting for enough balance …'))
 
       let ready = false
       let pollCount = 0
-      while (!manualStopRef.current && !ready) {
+      while (!manualStopRef.current && runIdRef.current === runId && !ready) {
         pollCount++
         try {
           await refreshWalletBalances()
         } catch (e) {
-          addLog(`Balance refresh failed: ${e instanceof Error ? e.message : String(e)}`)
+          addLog(getT()(`Guthaben nicht abrufbar: ${e instanceof Error ? e.message : String(e)}`, `Balance unavailable: ${e instanceof Error ? e.message : String(e)}`))
         }
 
         try {
@@ -313,9 +328,9 @@ export default function DiceRunnerTab() {
         const need = requiredBetMajor(cfg.currency, cfg.betUsd, usdRates)
         if (hasSufficientBalanceForBet(cfg.currency, cfg.betUsd, usdRates)) {
           ready = true
-          addLog(`Balance available (${have.toFixed(8)} ≥ ${need.toFixed(8)} ${cfg.currency.toUpperCase()}) — restarting.`)
+          addLog(getT()(`Guthaben reicht wieder (${have.toFixed(8)} ${cfg.currency.toUpperCase()}), neuer Lauf.`, `Balance is sufficient again (${have.toFixed(8)} ${cfg.currency.toUpperCase()}), new run.`))
         } else if (pollCount === 1 || pollCount % 5 === 0) {
-          addLog(`Balance poll #${pollCount}: ${have.toFixed(8)} / need ${need.toFixed(8)} ${cfg.currency.toUpperCase()}`)
+          addLog(getT()(`Guthaben ${have.toFixed(8)}, nötig ${need.toFixed(8)} ${cfg.currency.toUpperCase()} (Prüfung ${pollCount})`, `Balance ${have.toFixed(8)}, needed ${need.toFixed(8)} ${cfg.currency.toUpperCase()} (check ${pollCount})`))
         }
 
         if (!ready && !manualStopRef.current) {
@@ -323,14 +338,17 @@ export default function DiceRunnerTab() {
         }
       }
 
+      if (runIdRef.current !== runId) break
       setWaitingForBalance(false)
       if (manualStopRef.current || !ready) break
 
       sessionIndex++
       }
     } finally {
-      setRunning(false)
-      setWaitingForBalance(false)
+      if (runIdRef.current === runId) {
+        setRunning(false)
+        setWaitingForBalance(false)
+      }
     }
   }, [addLog, buildConfig])
 
@@ -338,286 +356,120 @@ export default function DiceRunnerTab() {
     manualStopRef.current = true
     signalRef.current.cancelled = true
   }
+  useRunControl('originals-dice-runner', handleStop, stats?.profitUsd)
 
-  const inputCls =
-    'w-full bg-[var(--bg-deep)] border border-[var(--border)] rounded-lg px-3 py-2 text-[var(--text)] focus:ring-2 focus:ring-[var(--accent)] outline-none'
-
-  const controlsLocked = running
+  const num = (value: string, set: (next: string) => void) => [Number(value) || 0, (next: number) => set(next ? String(next) : '')] as const
+  const locked = running
 
   return (
-    <div className="space-y-4">
-      <div className="casino-card space-y-4">
-        <h3 className="casino-card-header text-base">
-          <span className="casino-card-header-accent" />
-          Dice Runner
-        </h3>
+    <div className="kit kit-split">
+      <div className="kit-main">
+        {error && <p className="kit-alert" role="alert">{error}</p>}
+        {waitingForBalance && <p className="kit-alert is-soft">{tr('Wartet auf Guthaben …', 'Waiting for balance …')}</p>}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          <div>
-            <label className="block text-xs text-[var(--text-muted)] mb-1">Bet ($)</label>
-            <input type="number" min="0.00000001" step="any" value={betUsd} onChange={(e) => setBetUsd(e.target.value)} className={inputCls} disabled={controlsLocked} />
-          </div>
-          <div>
-            <label className="block text-xs text-[var(--text-muted)] mb-1">
-              {twoPhaseHunt ? 'Target multiplier (×) — nur ohne Hunt→Moonshot' : 'Target multiplier (×)'}
-            </label>
-            <input
-              type="number"
-              min="1.01"
-              step="any"
-              value={targetMultiplier}
-              onChange={(e) => setTargetMultiplier(e.target.value)}
-              className={inputCls}
-              disabled={controlsLocked || twoPhaseHunt}
-            />
-          </div>
-          {twoPhaseHunt && (
-            <>
-              <div>
-                <label className="block text-xs text-[var(--text-muted)] mb-1">Hunt multiplier (×)</label>
-                <input
-                  type="number"
-                  min="1.01"
-                  step="any"
-                  value={huntMultiplier}
-                  onChange={(e) => setHuntMultiplier(e.target.value)}
-                  className={inputCls}
-                  disabled={controlsLocked}
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[var(--text-muted)] mb-1">End-hunt multiplier (×)</label>
-                <input
-                  type="number"
-                  min="1.01"
-                  step="any"
-                  value={endHuntMultiplier}
-                  onChange={(e) => setEndHuntMultiplier(e.target.value)}
-                  className={inputCls}
-                  disabled={controlsLocked}
-                  title="Eine Wette mit vollem Hunt-Gewinn"
-                />
-              </div>
-            </>
+        <section className="kit-panel">
+          <div className="kit-head"><h2>{tr('Verlauf', 'History')}</h2></div>
+          {!stats ? <p className="kit-note">{tr('Noch kein Lauf. Stell rechts alles ein und drück Starten.', 'No run yet. Set things up on the right, then press Start.')}</p> : (
+            <dl className="kit-facts">
+              <Fact label={tr('Ergebnis', 'Result')} tone={stats.profitUsd >= 0 ? 'up' : 'down'}>{formatFineUsd(stats.profitUsd, true)}</Fact>
+              <Fact label="Spins">{stats.spins}</Fact>
+              <Fact label={tr('Spins pro Sekunde', 'Spins per second')}>{formatFine(stats.betsPerSec)}</Fact>
+              <Fact label={tr('Letzter Multiplikator', 'Last multiplier')}>{stats.lastMulti > 0 ? formatTimes(stats.lastMulti) : '—'}</Fact>
+              {vaultWins && <Fact label={tr('Im Tresor', 'In the vault')}>{formatFineUsd(stats.vaultedUsd)}</Fact>}
+            </dl>
           )}
-          <div>
-            <label className="block text-xs text-[var(--text-muted)] mb-1">Currency</label>
-            <WorkbenchCurrencySelect value={currency} onChange={setCurrency} showBalances disabled={controlsLocked} />
-          </div>
-          <div>
-            <label className="block text-xs text-[var(--text-muted)] mb-1">Spins per second</label>
-            <input type="number" min="0.5" max="30" step="0.5" value={spinsPerSec} onChange={(e) => setSpinsPerSec(e.target.value)} className={inputCls} disabled={controlsLocked} />
-          </div>
-          <div>
-            <label className="block text-xs text-[var(--text-muted)] mb-1">Rotate seed every N spins</label>
-            <input type="number" min="0" step="1" value={seedChangeEverySpins} onChange={(e) => setSeedChangeEverySpins(e.target.value)} className={inputCls} disabled={controlsLocked} />
-          </div>
-          <div className="flex flex-col justify-end gap-2 pb-1">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={rollOver} onChange={(e) => setRollOver(e.target.checked)} className="w-4 h-4 rounded accent-[var(--accent)]" disabled={controlsLocked} />
-              <span className="text-sm text-[var(--text)]">Roll over</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={seedChangeOnTargetHit} onChange={(e) => setSeedChangeOnTargetHit(e.target.checked)} className="w-4 h-4 rounded accent-[var(--accent)]" disabled={controlsLocked} />
-              <span className="text-sm text-[var(--text)]">Rotate seed on target hit</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={stopOnTargetHit} onChange={(e) => setStopOnTargetHit(e.target.checked)} className="w-4 h-4 rounded accent-[var(--accent)]" disabled={controlsLocked} />
-              <span className="text-sm text-[var(--text)]">Stop on target hit</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={autoRerun} onChange={(e) => setAutoRerun(e.target.checked)} className="w-4 h-4 rounded accent-[var(--accent)]" disabled={controlsLocked} />
-              <span className="text-sm text-[var(--text)]">Auto rerun</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={twoPhaseHunt}
-                onChange={(e) => setTwoPhaseHunt(e.target.checked)}
-                className="w-4 h-4 rounded accent-[var(--accent)]"
-                disabled={controlsLocked}
-              />
-              <span className="text-sm text-[var(--text)]">Hunt → Moonshot</span>
-            </label>
-            {twoPhaseHunt && (
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={repeatAfterMoonshot}
-                  onChange={(e) => setRepeatAfterMoonshot(e.target.checked)}
-                  className="w-4 h-4 rounded accent-[var(--accent)]"
-                  disabled={controlsLocked}
-                />
-                <span className="text-sm text-[var(--text)]">Repeat hunt after moonshot win</span>
-              </label>
-            )}
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={vaultWins}
-                onChange={(e) => setVaultWins(e.target.checked)}
-                className="w-4 h-4 rounded accent-[var(--accent)]"
-                disabled={controlsLocked}
-              />
-              <span className="text-sm text-[var(--text)]">Gewinne vaulten</span>
-            </label>
-            {vaultWins && (
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={vaultFullPayout}
-                  onChange={(e) => setVaultFullPayout(e.target.checked)}
-                  className="w-4 h-4 rounded accent-[var(--accent)]"
-                  disabled={controlsLocked}
-                />
-                <span className="text-sm text-[var(--text)]">Ganze Auszahlung (inkl. Einsatz)</span>
-              </label>
-            )}
-          </div>
-          {vaultWins && (
-            <div className="sm:col-span-2 space-y-3">
-              <div>
-                <label className="block text-xs text-[var(--text-muted)] mb-1">Vault ab Gewinn ($)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={vaultMinProfitUsd}
-                  onChange={(e) => setVaultMinProfitUsd(e.target.value)}
-                  className={inputCls}
-                  disabled={controlsLocked}
-                  placeholder="0 = jeder Gewinn"
-                  title="0 oder leer vaultet jeden Gewinn. Sonst nur ab diesem USD-Betrag."
-                />
-              </div>
-              <div>
-                <div className="flex items-center justify-between text-xs text-[var(--text-muted)] mb-1">
-                  <span>Anteil in den Tresor</span>
-                  <span className="font-medium text-[var(--text)]">{vaultPercent}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={1}
-                  max={100}
-                  step={1}
-                  value={vaultPercent}
-                  onChange={(e) => setVaultPercent(Number(e.target.value))}
-                  className="w-full accent-[var(--accent)]"
-                  disabled={controlsLocked}
-                />
-                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                  Beispiel: $100 Gewinn → ${Math.round(vaultPercent)} in den Tresor, ${100 - vaultPercent} bleiben liegen.
-                </p>
-              </div>
-            </div>
-          )}
-        </div>
+          <Chart values={chart.values} label={tr('Ergebnis im Verlauf', 'Result over time')} />
+        </section>
 
-        {twoPhaseHunt && (
-          <p className="text-xs text-[var(--text-muted)]">
-            Hunt mit Bet ($) bis Hunt-Multi — bei Treffer 1× Moonshot mit vollem Gewinn auf End-Hunt-Multi. Verfehlt → Hunt läuft weiter. Nur echter End-Hunt-Treffer stoppt.
-          </p>
+        {betList.length > 0 && (
+          <section className="kit-panel">
+            <div className="kit-head"><h2>{tr('Letzte Einsätze', 'Last bets')}</h2></div>
+            <table className="kit-table">
+              <thead>
+                <tr>
+                  <th>Spin</th>
+                  <th className="is-left">{tr('Abschnitt', 'Phase')}</th>
+                  <th>{tr('Einsatz ($)', 'Stake ($)')}</th>
+                  <th>{tr('Multiplikator', 'Multiplier')}</th>
+                  <th>{tr('Ergebnis ($)', 'Result ($)')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...betList].reverse().slice(0, 15).map((b) => (
+                  <tr key={b.spin}>
+                    <td>{b.spin}</td>
+                    <td className="is-left">{b.phase === 'moonshot' ? 'Moonshot' : tr('Jagd', 'Hunt')}</td>
+                    <td>{formatFine(b.betUsd)}</td>
+                    <td>{b.multi > 0 ? formatTimes(b.multi) : '—'}</td>
+                    <td className={`pult-net is-${b.profitUsd >= 0 ? 'up' : 'down'}`}>{b.profitUsd >= 0 ? '+' : ''}{formatFine(b.profitUsd)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
         )}
-
-        {vaultWins && (
-          <p className="text-xs text-[var(--text-muted)]">
-            {vaultFullPayout
-              ? `Nach einem Treffer gehen ${vaultPercent}% der Auszahlung in den Vault.`
-              : `Nach einem Treffer gehen ${vaultPercent}% des Nettogewinns (Auszahlung minus Einsatz) in den Vault. Der Rest bleibt auf dem Konto.`}
-            {twoPhaseHunt ? ' Im Hunt→Moonshot wird erst der Moonshot-Gewinn gevaultet, damit die Moonshot-Wette den Hunt-Gewinn noch setzen kann.' : ''}
-          </p>
-        )}
-
-        {waitingForBalance && (
-          <div className="p-2 rounded bg-amber-500/10 border border-amber-500/30 text-amber-200 text-sm">
-            Waiting for balance…
-          </div>
-        )}
-
-        {error && (
-          <div className="p-2 rounded bg-red-500/10 border border-red-500/30 text-red-400 text-sm">{error}</div>
-        )}
-
-        <div className="flex gap-2">
-          <Button onClick={handleStart} disabled={running}>Start</Button>
-          {running && (
-            <Button onClick={handleStop} variant="secondary">Stop</Button>
-          )}
-        </div>
       </div>
 
-      {stats && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
-          <div className="p-2 rounded-lg bg-[var(--bg-deep)] border border-[var(--border-subtle)]">
-            <span className="text-[var(--text-muted)] block text-xs">Spins</span>
-            <span className="font-medium">{stats.spins}</span>
-          </div>
-          <div className="p-2 rounded-lg bg-[var(--bg-deep)] border border-[var(--border-subtle)]">
-            <span className="text-[var(--text-muted)] block text-xs">Profit ($)</span>
-            <span className={`font-medium ${stats.profitUsd >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{stats.profitUsd.toFixed(4)}</span>
-          </div>
-          <div className="p-2 rounded-lg bg-[var(--bg-deep)] border border-[var(--border-subtle)]">
-            <span className="text-[var(--text-muted)] block text-xs">Spins / sec</span>
-            <span className="font-medium">{stats.betsPerSec.toFixed(2)}</span>
-          </div>
-          <div className="p-2 rounded-lg bg-[var(--bg-deep)] border border-[var(--border-subtle)]">
-            <span className="text-[var(--text-muted)] block text-xs">Last multiplier</span>
-            <span className="font-medium">{stats.lastMulti > 0 ? `${stats.lastMulti.toFixed(2)}×` : '—'}</span>
-          </div>
-          {vaultWins && (
-            <div className="p-2 rounded-lg bg-[var(--bg-deep)] border border-[var(--border-subtle)]">
-              <span className="text-[var(--text-muted)] block text-xs">Vaulted ($)</span>
-              <span className="font-medium text-emerald-400">{stats.vaultedUsd.toFixed(4)}</span>
-            </div>
-          )}
+      <aside className="kit-panel kit-side pult-settings">
+        <div className="kit-go">
+          {running
+            ? <button type="button" className="pult-btn is-hot" onClick={handleStop}>{tr('Stoppen', 'Stop')}</button>
+            : <button type="button" className="pult-btn is-primary" onClick={handleStart}>{tr('Starten', 'Start')}</button>}
         </div>
-      )}
+        <section>
+        <div className="kit-wide"><WorkbenchCurrencySelect value={currency} onChange={setCurrency} showBalances disabled={locked} /></div>
+        <Row label={tr('Einsatz', 'Stake')} unit="$"><Num of={num(betUsd, setBetUsd)} decimals label={tr('Einsatz in Dollar', 'Stake in dollars')} disabled={locked} /></Row>
+        {twoPhaseHunt ? (
+          <>
+            <Row label={tr('Jagd auf', 'Hunt for')} unit="×"><Num of={num(huntMultiplier, setHuntMultiplier)} decimals label={tr('Jagd-Multiplikator', 'Hunt multiplier')} disabled={locked} /></Row>
+            <Row label={tr('Moonshot auf', 'Moonshot for')} unit="×" title={tr('Eine Wette mit dem ganzen Gewinn der Jagd', 'One bet with the whole hunt win')}><Num of={num(endHuntMultiplier, setEndHuntMultiplier)} decimals label={tr('End-Multiplikator', 'Final multiplier')} disabled={locked} /></Row>
+          </>
+        ) : (
+          <Row label={tr('Ziel', 'Target')} unit="×"><Num of={num(targetMultiplier, setTargetMultiplier)} decimals label={tr('Ziel-Multiplikator', 'Target multiplier')} disabled={locked} /></Row>
+        )}
+        <Row label={tr('Tempo', 'Speed')} unit={tr('pro Sekunde', 'per second')}><Num of={num(spinsPerSec, setSpinsPerSec)} decimals max={30} label={tr('Spins pro Sekunde', 'Spins per second')} disabled={locked} /></Row>
+        <Check of={[rollOver, setRollOver]} label={tr('Auf hohe Zahlen setzen (über)', 'Bet on high numbers (over)')} disabled={locked} />
+        </section>
+        <section>
+        <h3>{tr('Jagd mit Moonshot', 'Hunt with moonshot')}</h3>
+        <Check of={[twoPhaseHunt, setTwoPhaseHunt]} label={tr('Gewinn der Jagd auf ein hohes Ziel setzen', 'Put the hunt win on a high target')} disabled={locked} />
+        {twoPhaseHunt && (
+          <>
+            <p className="kit-note">{tr('Nach einem Treffer folgt eine Wette mit dem ganzen Gewinn. Geht sie daneben, läuft die Jagd weiter.', 'After a hit, one bet with the whole win follows. If it misses, the hunt continues.')}</p>
+            <Check of={[repeatAfterMoonshot, setRepeatAfterMoonshot]} label={tr('Nach Moonshot-Gewinn weiterjagen', 'Keep hunting after a moonshot win')} disabled={locked} />
+          </>
+        )}
+        </section>
+        <section>
+        <h3>{tr('Danach', 'Afterwards')}</h3>
+        <Check of={[stopOnTargetHit, setStopOnTargetHit]} label={tr('Bei Treffer stoppen', 'Stop on a hit')} disabled={locked} />
+        <Check of={[autoRerun, setAutoRerun]} label={tr('Neu starten, sobald das Guthaben reicht', 'Restart once the balance is enough')} disabled={locked} />
+        </section>
+        <section>
+        <h3>Seed</h3>
+        <Row label={tr('Wechseln alle', 'Change every')} unit="Spins"><Num of={num(seedChangeEverySpins, setSeedChangeEverySpins)} label={tr('Seed wechseln nach so vielen Spins', 'Change seed after this many spins')} placeholder={tr('nie', 'never')} disabled={locked} /></Row>
+        <Check of={[seedChangeOnTargetHit, setSeedChangeOnTargetHit]} label={tr('Bei Treffer wechseln', 'Change on a hit')} disabled={locked} />
+        </section>
+        <section>
+        <h3>{tr('Tresor', 'Vault')}</h3>
+        <Check of={[vaultWins, setVaultWins]} label={tr('Gewinne in den Tresor', 'Move wins to the vault')} disabled={locked}>
+          {vaultWins && <><Num of={[vaultPercent, setVaultPercent]} min={1} max={100} label={tr('Anteil in Prozent', 'Share in percent')} disabled={locked} /><small>%</small></>}
+        </Check>
+        {vaultWins && (
+          <>
+            <Row label={tr('Erst ab Gewinn', 'Only from a win of')} unit="$"><Num of={num(vaultMinProfitUsd, setVaultMinProfitUsd)} decimals label={tr('Tresor ab Gewinn in Dollar', 'Vault from win in dollars')} placeholder={tr('jeder', 'any')} disabled={locked} /></Row>
+            <Check of={[vaultFullPayout, setVaultFullPayout]} label={tr('Auch den Einsatz mitnehmen', 'Include the stake')} disabled={locked} />
+          </>
+        )}
+        </section>
 
-      {chartData.length > 0 && (
-        <div className="casino-card h-36">
-          <OriginalsProfitChart
-            chartData={profitsToChartData(chartData.map((d) => d.profit))}
-            height={140}
-          />
-        </div>
-      )}
-
-      {betList.length > 0 && (
-        <div className="casino-card overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-[var(--text-muted)] text-left border-b border-[var(--border-subtle)]">
-                <th className="py-2 pr-2">#</th>
-                <th className="py-2 pr-2">Phase</th>
-                <th className="py-2 pr-2">Bet $</th>
-                <th className="py-2 pr-2">Multi</th>
-                <th className="py-2 pr-2">Profit $</th>
-              </tr>
-            </thead>
-            <tbody>
-              {[...betList].reverse().slice(0, 15).map((b) => (
-                <tr key={b.spin} className="border-b border-[var(--border-subtle)]/50">
-                  <td className="py-1 pr-2">{b.spin}</td>
-                  <td className="py-1 pr-2 text-[var(--text-muted)]">
-                    {b.phase === 'moonshot' ? '🎯' : '·'}
-                  </td>
-                  <td className="py-1 pr-2">{b.betUsd.toFixed(4)}</td>
-                  <td className={`py-1 pr-2 ${b.win ? 'text-emerald-400' : ''}`}>{b.multi > 0 ? `${b.multi.toFixed(2)}×` : '—'}</td>
-                  <td className={`py-1 pr-2 ${b.profitUsd >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{b.profitUsd.toFixed(4)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {logLines.length > 0 && (
-        <div className="casino-card max-h-40 overflow-y-auto font-mono text-xs text-[var(--text-muted)] space-y-0.5">
-          {logLines.map((line, i) => (
-            <div key={`${i}-${line}`}>{line}</div>
-          ))}
-        </div>
-      )}
+        {logLines.length > 0 && (
+          <details>
+            <summary>{tr('Protokoll', 'Log')}</summary>
+            <pre className="kit-log kit-scroll">{logLines.join('\n')}</pre>
+          </details>
+        )}
+      </aside>
     </div>
   )
 }

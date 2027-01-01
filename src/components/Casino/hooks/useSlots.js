@@ -51,7 +51,7 @@ export function useSlots(accessToken, discoveredSlots = []) {
 
   useEffect(() => {
     if (!accessToken?.trim()) {
-      setDynamicSlots([])
+      // Liste behalten: laufende Slots hängen an ihrem Eintrag.
       setError('')
       return
     }
@@ -67,7 +67,6 @@ export function useSlots(accessToken, discoveredSlots = []) {
       })
       .catch((e) => {
         if (!cancelled) {
-          setDynamicSlots([])
           setError(e?.message || 'Slots laden fehlgeschlagen')
           console.error('[Slots] useSlots Fehler:', e?.message)
         }

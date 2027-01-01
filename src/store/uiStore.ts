@@ -4,11 +4,14 @@ import { ACCENT_BRIGHTNESS } from '../utils/accentTheme';
 
 export type ToastType = 'success' | 'error' | 'info';
 
-export type AppView = 'overview' | 'sports' | 'casino' | 'logger' | 'settings';
+export type AppView = 'overview' | 'sports' | 'casino' | 'settings';
 export type WorkspaceDensity = 'comfortable' | 'compact';
+/** Oberfläche: bisherige Ansicht oder „Pult“ (feste Bereiche, Kacheln, Leiste „Läuft gerade“). */
+export type AppShell = 'classic' | 'pult';
+export type PultTheme = 'light' | 'dark';
 
 function normalizeCurrentView(v: unknown): AppView {
-  return v === 'overview' || v === 'casino' || v === 'sports' || v === 'logger' || v === 'settings' ? v : 'casino';
+  return v === 'overview' || v === 'casino' || v === 'sports' || v === 'settings' ? v : 'casino';
 }
 
 const DEV_VISIBILITY_DEFAULTS = {
@@ -40,6 +43,19 @@ function normalizeDevVisibility(raw: unknown): UiDevVisibility {
   return out;
 }
 
+/** Erster Start: wie in Windows eingestellt. */
+function systemPultTheme(): PultTheme {
+  try {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+function systemLanguage(): 'de' | 'en' {
+  return typeof navigator !== 'undefined' && !/^de/i.test(navigator.language || 'de') ? 'en' : 'de';
+}
+
 interface ToastState {
   message: string | null;
   type: ToastType;
@@ -55,6 +71,10 @@ interface UiState {
   slotWorkbenchFocus: { instanceId: string; revision: number } | null;
   sidebarCollapsed: boolean;
   workspaceDensity: WorkspaceDensity;
+  shell: AppShell;
+  pultTheme: PultTheme;
+  /** Sprache der neuen Oberfläche. */
+  language: 'de' | 'en';
   startPage: 'last' | 'overview';
   /** Ausgewählter Sport-Slug (z. B. soccer, tennis). */
   selectedSportSlug: string | null;
@@ -83,6 +103,9 @@ interface UiState {
   setPromotionsHubTab: (tab: 'casino' | 'forum' | 'telegram') => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setWorkspaceDensity: (density: WorkspaceDensity) => void;
+  setShell: (shell: AppShell) => void;
+  setPultTheme: (theme: PultTheme) => void;
+  setLanguage: (language: 'de' | 'en') => void;
   setStartPage: (page: 'last' | 'overview') => void;
   setSelectedSportSlug: (sportSlug: string | null) => void;
   setSportFilterType: (type: 'live' | 'upcoming') => void;
@@ -114,6 +137,9 @@ export const useUiStore = create<UiState>()(
       slotWorkbenchFocus: null,
       sidebarCollapsed: false,
       workspaceDensity: 'comfortable',
+      shell: 'classic',
+      pultTheme: systemPultTheme(),
+      language: systemLanguage(),
       startPage: 'last',
       selectedSportSlug: 'soccer',
       sportFilterType: 'upcoming',
@@ -135,6 +161,9 @@ export const useUiStore = create<UiState>()(
       setCurrentView: (view) => set({ currentView: normalizeCurrentView(view) }),
       setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
       setWorkspaceDensity: (workspaceDensity) => set({ workspaceDensity }),
+      setShell: (shell) => set({ shell }),
+      setPultTheme: (pultTheme) => set({ pultTheme }),
+      setLanguage: (language) => set({ language }),
       setStartPage: (startPage) => set({ startPage }),
       setSelectedSportSlug: (sportSlug) => set({ selectedSportSlug: sportSlug }),
       setSportFilterType: (type) => set({ sportFilterType: type }),
@@ -212,6 +241,9 @@ export const useUiStore = create<UiState>()(
         casinoMode: state.casinoMode,
         sidebarCollapsed: state.sidebarCollapsed,
         workspaceDensity: state.workspaceDensity,
+        shell: state.shell,
+        pultTheme: state.pultTheme,
+        language: state.language,
         startPage: state.startPage,
         selectedSportSlug: state.selectedSportSlug,
         sportFilterType: state.sportFilterType,
@@ -264,6 +296,9 @@ export const useUiStore = create<UiState>()(
           casinoMode: validModes.includes(saved.casinoMode as CasinoMode) ? saved.casinoMode! : 'play',
           sidebarCollapsed: saved.sidebarCollapsed === true,
           workspaceDensity: saved.workspaceDensity === 'compact' ? 'compact' : 'comfortable',
+          shell: saved.shell === 'pult' ? 'pult' : 'classic',
+          pultTheme: saved.pultTheme === 'dark' || saved.pultTheme === 'light' ? saved.pultTheme : currentState.pultTheme,
+          language: saved.language === 'de' || saved.language === 'en' ? saved.language : currentState.language,
           startPage: saved.startPage === 'overview' ? 'overview' : 'last',
           devVisibility: normalizeDevVisibility(saved.devVisibility),
         };

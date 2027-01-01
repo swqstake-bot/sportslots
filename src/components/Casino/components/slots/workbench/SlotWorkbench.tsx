@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { useT } from '../../../../../i18n/useT'
 import './slot-workbench.css'
 
 export type SlotWorkspaceView = 'focus' | 'all'
@@ -21,6 +22,8 @@ type SlotWorkbenchProps = {
   view: SlotWorkspaceView
   onViewChange: (view: SlotWorkspaceView) => void
   overview: ReactNode
+  /** Pult-Ansicht: Kacheln bleiben sichtbar, der aktive Slot öffnet sich im Seitenfach. */
+  pult?: { drawer: 'settings' | 'add' | null; onCloseDrawer: () => void; addPanel: ReactNode }
   children: ReactNode
 }
 
@@ -34,12 +37,18 @@ export function SlotWorkbench({
   view,
   onViewChange,
   overview,
+  pult,
   children,
 }: SlotWorkbenchProps) {
+  const t = useT()
+  // Beide Ansichten behalten denselben Aufbau um {children}: ein Wechsel darf laufende Slots nicht neu aufbauen.
+  const focusVisible = pult ? pult.drawer === 'settings' && instances.length > 0 : view === 'focus'
+  const activeLabel = instances.find((inst) => inst.id === activeInstanceId)?.label ?? ''
+
   return (
-    <div className="slot-workbench">
+    <div className={`slot-workbench${pult ? ' is-pult' : ''}`}>
       <div className="slot-wb-header">
-        <div className="slot-wb-heading">
+        <div className="slot-wb-heading" hidden={!!pult}>
           <div className="slot-wb-heading-copy">
             <h2>Slot workspace</h2>
             <span>{instances.length} selected · {instances.filter((inst) => inst.running).length} running</span>
@@ -49,7 +58,7 @@ export function SlotWorkbench({
             <button type="button" aria-pressed={view === 'all'} aria-controls="slot-workbench-overview" disabled={instances.length < 2} onClick={() => onViewChange('all')}>All slots <span>{instances.length}</span></button>
           </div>
         </div>
-        <div className="slot-wb-tabs" role="tablist" aria-label="Selected slots" hidden={view !== 'focus'}>
+        <div className="slot-wb-tabs" role="tablist" aria-label="Selected slots" hidden={!!pult || view !== 'focus'}>
           {instances.map((inst, index) => {
             const active = inst.id === activeInstanceId
             return (
@@ -110,20 +119,27 @@ export function SlotWorkbench({
           {fleet}
         </div>
       </div>
-      <div id="slot-workbench-focus" className="slot-wb-shell" hidden={view !== 'focus'}>
+      <div id="slot-workbench-focus" className="slot-wb-shell" hidden={!focusVisible}>
+        {pult && (
+          <div className="pult-drawer-head">
+            <h2>{activeLabel}</h2>
+            <button type="button" className="pult-btn is-quiet" onClick={pult.onCloseDrawer}>{t('Schließen', 'Close')}</button>
+          </div>
+        )}
         <div
           id="slot-workbench-active-panel"
           className="slot-wb-canvas"
-          role="tabpanel"
-          aria-labelledby={`slot-wb-instance-${activeInstanceId}`}
+          role={pult ? undefined : 'tabpanel'}
+          aria-labelledby={pult ? undefined : `slot-wb-instance-${activeInstanceId}`}
         >
           {children}
         </div>
         {stats}
       </div>
-      <div id="slot-workbench-overview" className="slot-wb-overview" hidden={view !== 'all'} aria-label="All selected slots" role="region">
+      <div id="slot-workbench-overview" className="slot-wb-overview" hidden={!pult && view !== 'all'} aria-label={pult ? 'Slots' : 'All selected slots'} role="region">
         {overview}
       </div>
+      {pult?.addPanel}
     </div>
   )
 }

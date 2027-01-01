@@ -36,7 +36,7 @@ export function Button({
   const variants: Record<string, React.CSSProperties> = {
     primary: { 
       background: 'var(--accent)', 
-      color: '#0A0A0F',
+      color: 'var(--pult-on-pri, #0A0A0F)',
       fontWeight: 600,
       boxShadow: '0 2px 12px rgba(var(--accent-rgb), 0.4), 0 0 20px rgba(var(--accent-rgb), 0.15)',
     },

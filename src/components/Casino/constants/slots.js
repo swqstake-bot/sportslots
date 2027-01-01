@@ -1,8 +1,4 @@
-/**
- * Slots werden ausschließlich dynamisch von der Stake-API geladen (slugKuratorGroup).
- * Keine statische Liste mehr – immer aktuell.
- */
-export const SUPPORTED_SLOTS = []
+
 
 export const PROVIDERS = {
   hacksaw: { id: 'hacksaw', name: 'Hacksaw Gaming', impl: 'web' },
@@ -57,14 +53,6 @@ export const PROVIDERS = {
   nlc: { id: 'nlc', name: 'Nolimit City', impl: 'web' },
   clawbuster: { id: 'clawbuster', name: 'Claw Buster', impl: 'web' },
   playnetic: { id: 'playnetic', name: 'Playnetic', impl: 'web' },
-}
-
-export function getWebReadySlots() {
-  return []
-}
-
-export function getAllSlots() {
-  return []
 }
 
 /** Slots nach Anbieter gruppiert: { providerId: { provider, slots } } */

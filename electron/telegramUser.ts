@@ -177,20 +177,21 @@ export async function telegramStatus(): Promise<{
   hasSessionFile: boolean;
   connected: boolean;
   authorized: boolean;
+  listening: boolean;
 }> {
   const hasConfig = loadConfig() != null;
   const hasSessionFile = loadSessionString().length > 0;
   const cfg = loadConfig();
   if (!cfg || !hasSessionFile) {
-    return { hasConfig, hasSessionFile, connected: false, authorized: false };
+    return { hasConfig, hasSessionFile, connected: false, authorized: false, listening: false };
   }
   try {
     const c = getOrCreateClient(cfg);
     await c.connect();
     const authorized = await c.checkAuthorization();
-    return { hasConfig, hasSessionFile, connected: true, authorized };
+    return { hasConfig, hasSessionFile, connected: true, authorized, listening: listenState !== null };
   } catch {
-    return { hasConfig, hasSessionFile, connected: false, authorized: false };
+    return { hasConfig, hasSessionFile, connected: false, authorized: false, listening: false };
   }
 }
 

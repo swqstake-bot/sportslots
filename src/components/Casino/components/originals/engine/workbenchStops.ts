@@ -7,6 +7,7 @@
 
 
 import type { OriginalsWorkbenchOptions } from '../schema/workbenchOptions'
+import { getT } from '../../../../../i18n/useT'
 
 
 
@@ -78,6 +79,8 @@ export type WorkbenchStopCheckContext = {
   lastWin: boolean
 
   rollNumber: number
+  /** Gewürfelte Zahl bei Dice */
+  diceResult?: number
 
   b2bProduct: number
 
@@ -121,7 +124,7 @@ export function evaluateWorkbenchStops(
 
     const dd = ctx.peakProfitUsd - ctx.profitUsd
 
-    if (dd >= drawdown) return { stop: true, reason: `Drawdown $${dd.toFixed(4)} ≥ $${drawdown}` }
+    if (dd >= drawdown) return { stop: true, reason: getT()(`${dd.toFixed(4)} $ unter dem Höchststand`, `$${dd.toFixed(4)} below the peak`) }
 
   }
 
@@ -131,7 +134,7 @@ export function evaluateWorkbenchStops(
 
   if (wagerAbove > 0 && ctx.wageredUsdThisRound >= wagerAbove) {
 
-    return { stop: true, reason: `Wager $${ctx.wageredUsdThisRound.toFixed(4)} ≥ $${wagerAbove}` }
+    return { stop: true, reason: getT()(`Umsatz über ${wagerAbove} $`, `wagered above $${wagerAbove}`) }
 
   }
 
@@ -141,7 +144,7 @@ export function evaluateWorkbenchStops(
 
     const need = Number(options.stopOnMultiplier)
 
-    if (ctx.multi >= need) return { stop: true, reason: `Multiplier ${ctx.multi.toFixed(2)}× ≥ ${need}×` }
+    if (ctx.multi >= need) return { stop: true, reason: getT()(`${ctx.multi.toFixed(2)}× getroffen`, `${ctx.multi.toFixed(2)}× hit`) }
 
   }
 
@@ -151,25 +154,25 @@ export function evaluateWorkbenchStops(
 
     const need = Number(options.stopOnB2bMultiplierSum)
 
-    if (ctx.b2bMulti >= need) return { stop: true, reason: `B2B sum ${ctx.b2bMulti.toFixed(2)}× ≥ ${need}×` }
+    if (ctx.b2bMulti >= need) return { stop: true, reason: getT()(`Kette bei ${ctx.b2bMulti.toFixed(2)}×`, `chain at ${ctx.b2bMulti.toFixed(2)}×`) }
 
   }
 
   if (options.isStopOnB2bStreak && (Number(options.stopOnB2bStreak) || 0) > 0) {
     const need = Number(options.stopOnB2bStreak)
     const streak = Number(ctx.b2bStreak) || 0
-    if (streak >= need) return { stop: true, reason: `B2B streak ${streak} ≥ ${need}` }
+    if (streak >= need) return { stop: true, reason: getT()(`Kette mit ${streak} Gewinnen`, `chain of ${streak} wins`) }
   }
 
   if (ctx.totalWageredUsd > 0) {
     const rtp = ((ctx.totalWageredUsd + ctx.profitUsd) / ctx.totalWageredUsd) * 100
     if (options.isStopOnRTPAbove && (Number(options.stopOnRTPAbove) || 0) > 0) {
       const need = Number(options.stopOnRTPAbove)
-      if (rtp >= need) return { stop: true, reason: `RTP ${rtp.toFixed(1)}% ≥ ${need}%` }
+      if (rtp >= need) return { stop: true, reason: getT()(`Auszahlung ${rtp.toFixed(1)} %`, `payout ${rtp.toFixed(1)}%`) }
     }
     if (options.isStopOnRTPBelow && (Number(options.stopOnRTPBelow) || 0) > 0) {
       const need = Number(options.stopOnRTPBelow)
-      if (rtp <= need) return { stop: true, reason: `RTP ${rtp.toFixed(1)}% ≤ ${need}%` }
+      if (rtp <= need) return { stop: true, reason: getT()(`Auszahlung ${rtp.toFixed(1)} %`, `payout ${rtp.toFixed(1)}%`) }
     }
   }
 
@@ -177,7 +180,7 @@ export function evaluateWorkbenchStops(
     const need = Number(options.stopOnExactRoll)
     const roll = ctx.rollNumber
     if (roll != null && Math.abs(roll - need) < 0.001) {
-      return { stop: true, reason: `Dice roll ${roll} = ${need}` }
+      return { stop: true, reason: getT()(`Zahl ${roll} gewürfelt`, `number ${roll} rolled`) }
     }
   }
 
@@ -187,7 +190,7 @@ export function evaluateWorkbenchStops(
 
   if (numBets > 0 && ctx.bets >= numBets) {
 
-    return { stop: true, reason: `${numBets} bets completed` }
+    return { stop: true, reason: getT()(`${numBets} Einsätze gespielt`, `${numBets} bets played`) }
 
   }
 
@@ -203,7 +206,7 @@ export function evaluateWorkbenchStops(
 
       if (hit) {
 
-        return { stop: true, reason: `Bet ID contains "${hit}"` }
+        return { stop: true, reason: getT()(`Wett-ID enthält ${hit}`, `bet ID contains ${hit}`) }
 
       }
 
@@ -215,7 +218,7 @@ export function evaluateWorkbenchStops(
 
       if (hit) {
 
-        return { stop: true, reason: `Bet ID ends with "${hit}"` }
+        return { stop: true, reason: getT()(`Wett-ID endet auf ${hit}`, `bet ID ends with ${hit}`) }
 
       }
 
@@ -229,13 +232,13 @@ export function evaluateWorkbenchStops(
 
       if (last && options.stopIfBetIdIs === 'even' && Number(last) % 2 === 0) {
 
-        return { stop: true, reason: 'Bet ID is even' }
+        return { stop: true, reason: getT()('Wett-ID ist gerade', 'bet ID is even') }
 
       }
 
       if (last && options.stopIfBetIdIs === 'odd' && Number(last) % 2 === 1) {
 
-        return { stop: true, reason: 'Bet ID is odd' }
+        return { stop: true, reason: getT()('Wett-ID ist ungerade', 'bet ID is odd') }
 
       }
 
@@ -251,7 +254,7 @@ export function evaluateWorkbenchStops(
 
       if (hit) {
 
-        return { stop: true, reason: `Last 3 digits contain "${hit}"` }
+        return { stop: true, reason: getT()(`letzte drei Ziffern enthalten ${hit}`, `last three digits contain ${hit}`) }
 
       }
 
@@ -297,7 +300,7 @@ export function checkWorkbenchStops(
 
     bets: ctx.rollNumber,
 
-    rollNumber: ctx.rollNumber,
+    rollNumber: ctx.diceResult,
 
   })
 

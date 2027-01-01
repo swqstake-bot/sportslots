@@ -38,8 +38,3 @@ export function setShieldOdds(betId: string, payoutMultiplier: number) {
   cache[betId] = payoutMultiplier;
   save();
 }
-
-/** Alte Einträge entfernen (z.B. > 7 Tage) – optional, bei Bedarf erweiterbar */
-export function pruneOlderThan(_ms: number) {
-  // Aktuell: keine Timestamps gespeichert – Cache behalten
-}

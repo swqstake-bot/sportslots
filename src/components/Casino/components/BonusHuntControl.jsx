@@ -4,24 +4,26 @@
  */
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { useWorkspaceSessionStatus } from '../../../hooks/useWorkspaceSessionStatus'
-import styles from './BonusHuntControl.module.css'
+import { useRunControl } from '../../../engine/runControls'
 import { getProvider } from '../api/providers'
 import { getImpliedScatterLevel } from '../api/providers/hacksaw'
 import { ALL_CURRENCIES, filterCurrenciesByProvider, buildSelectableCurrencyOptions, groupSelectableCurrencyOptions, pickDefaultCurrency } from '../constants/currencies'
 import { fetchSupportedCurrencies, fetchCurrencyRates } from '../api/stakeChallenges'
-import { formatAmount, formatBetLabel, isFiat, isStable, toMinor, toUnits } from '../utils/formatAmount'
+import { formatBetLabel, toMinor, toUnits } from '../utils/formatAmount'
 import { isUsdLikeCurrency } from '../utils/currencyMeta'
 import { convertMinorToUsdMajor } from '../utils/monetaryContract'
+import { convertMinorAmount, stakeForSlot } from '../utils/huntStake'
+import { hasStakeRate, missingRateMessage } from '../../../utils/stakeRate'
+import { getT, useT } from '../../../i18n/useT'
 import { getEffectiveBetAmount } from '../constants/bet'
 import { useUserStore } from '../../../store/userStore'
 import { useStakeSiteStore } from '../../../store/stakeSiteStore'
-import { SlotSelectMulti } from './SlotSelectGrouped'
 import SlotSlider from './SlotSlider'
 import { parseBetResponse } from '../utils/parseBetResponse'
 import { FS_GAMBLE_DEFAULT_TARGET, FS_GAMBLE_TARGETS, isFsGambleWon, normalizeFsGambleTarget, supportsFsGamble } from '../utils/pragmaticFsGamble'
 import { startThirdPartySession } from '../api/stake'
-import { isSlotNoExtraBet, addSlotNoExtraBet } from '../utils/slotExtraBetMemory'
-import { loadHasBonusSlugs, toggleHasBonusSlug, removeHasBonusSlug, clearHasBonusSlugs } from '../utils/slotSets'
+import { isSlotNoExtraBet } from '../utils/slotExtraBetMemory'
+import { loadHasBonusSlugs, toggleHasBonusSlug, clearHasBonusSlugs } from '../utils/slotSets'
 import { notifyBonusHit } from '../utils/notifications'
 import { saveBonusLog, isSaveBonusLogsEnabled, setSaveBonusLogsEnabled, exportBonusLogsAsFile, clearBonusLogs } from '../utils/apiLogger'
 import { saveSlotSpinSample, saveBonusSpinSample, saveUndetectedHighWinSample } from '../utils/slotSpinSamples'
@@ -29,43 +31,31 @@ import { subscribeToHouseBets } from '../api/stakeRealtimeFacade'
 import { PROVIDERS as PROVIDERS_META } from '../constants/providers'
 import { houseBetSlugMatchesSessionSlug } from '../utils/slotSlugMatching'
 import { emitCasinoBetAdded } from '../utils/casinoBetEvents'
-import { TipMenu } from '../../ui/TipMenu'
 import { createEventEnvelope, generateCorrelationId } from '../../../utils/eventEnvelope'
 import { publishRealtimeEvent } from '../../../services/realtimeBus'
-import { createEmptyCasinoAggregate, recomputeCasinoAggregate, aggregateToStatsSnapshot } from '../utils/casinoStatsEngine'
+import { entryUsdMajors } from '../utils/casinoStatsEngine'
+import { readStorageJson, writeStorageJson } from '../utils/storageRegistry'
+import { HuntResults } from './bonusHunt/HuntResults'
+import { HuntSlotPicker } from './bonusHunt/HuntSlotPicker'
+import { hasFoundBonus, openHuntSlugs } from './bonusHunt/huntState'
+import { Check, CurrencyPick, Fact, Num, Row } from '../../Pult/kit'
+import { useSampled } from '../../Pult/useSampled'
+import { formatMulti, formatNet, formatUsd, netTone } from '../../Pult/pultFormat'
 import { useCasinoBetListReset } from '../utils/casinoBetSession'
 
-const HUNT_BET_LEVELS = [
-  1100, 2200, 4400, 6600, 8800, 11000, 22000, 44000, 66000, 110000, 220000,
-]
+/** Auswahl, solange die echten Stufen unbekannt sind. Jeder Slot spielt höchstens den gewählten Einsatz. */
+const COMMON_BET_LEVELS = [10, 20, 40, 60, 80, 100, 200, 400, 600, 1000, 2000, 5000, 10000]
+/** Bis 1.0.360 stand hier für alle, die nie einen Einsatz gewählt haben, 110 €. */
+const OLD_DEFAULT_BET = 11000
+const HUNT_SLOTS_KEY = 'slotbot_bonus_hunt_slots'
+const BONUS_HUNT_DEBUG = typeof window !== 'undefined' && window.localStorage?.getItem('bonus_hunt_debug') === '1'
 const CLOUDFLARE_RETRY_WAIT_MS = 5000
 const CLOUDFLARE_MAX_RETRIES = 3
 const GENERIC_RETRY_WAIT_MS = 5000
-const BONUS_HUNT_STATS_WORKER_ENABLED = true
 
 function isCloudflareError(err) {
   const msg = (err?.message || '').toLowerCase()
   return msg.includes('just a moment') || msg.includes('cloudflare') || msg.includes('html statt json')
-}
-
-function smoothPathFromPoints(points, tension = 0.22) {
-  if (!Array.isArray(points) || points.length === 0) return ''
-  if (points.length === 1) return `M ${points[0][0]},${points[0][1]}`
-  if (points.length === 2) return `M ${points[0][0]},${points[0][1]} L ${points[1][0]},${points[1][1]}`
-
-  let d = `M ${points[0][0]},${points[0][1]}`
-  for (let i = 0; i < points.length - 1; i += 1) {
-    const p0 = points[Math.max(0, i - 1)]
-    const p1 = points[i]
-    const p2 = points[i + 1]
-    const p3 = points[Math.min(points.length - 1, i + 2)]
-    const cp1x = p1[0] + (p2[0] - p0[0]) * tension
-    const cp1y = p1[1] + (p2[1] - p0[1]) * tension
-    const cp2x = p2[0] - (p3[0] - p1[0]) * tension
-    const cp2y = p2[1] - (p3[1] - p1[1]) * tension
-    d += ` C ${cp1x},${cp1y} ${cp2x},${cp2y} ${p2[0]},${p2[1]}`
-  }
-  return d
 }
 
 function normalizeNameToken(v) {
@@ -76,29 +66,19 @@ function normalizeNameToken(v) {
     .replace(/^-+|-+$/g, '')
 }
 
-export default function BonusHuntControl({
-  slots,
-  accessToken,
-  /** @type {string[]} */
-  selectedSlugs = [],
-  onToggleSlot,
-  onSelectAll,
-  onSelectNone,
-  slotSets = [],
-  loadedSetId = '',
-  onLoadSlotSet,
-  onSaveSlotSet,
-  onDeleteSlotSet,
-  favorites = [],
-  onToggleFavorite,
-}) {
+export default function BonusHuntControl({ slots, accessToken, initialSlugs = [], favorites = [], onSlotSetsChanged }) {
+  const t = useT()
+  // Eigene Auswahl: Slots für die Jagd erscheinen nicht als Kacheln unter „Slots“ und umgekehrt.
+  const [selectedSlugs, setSelectedSlugs] = useState(() => readStorageJson(HUNT_SLOTS_KEY, null) ?? [...new Set(initialSlugs)])
+  useEffect(() => { writeStorageJson(HUNT_SLOTS_KEY, selectedSlugs) }, [selectedSlugs])
   const [sourceCurrency, setSourceCurrency] = useState('usdc')
   const [targetCurrency, setTargetCurrency] = useState('eur')
-  const [betAmount, setBetAmount] = useState(11000)
-  const [huntBetLevels, setHuntBetLevels] = useState(HUNT_BET_LEVELS)
+  /** { minor, currency }; null = nie gewählt, dann spielt jeder Slot seine kleinste Stufe. */
+  const [stake, setStake] = useState(null)
+  const [huntBetLevels, setHuntBetLevels] = useState(COMMON_BET_LEVELS)
   const [extraBet, setExtraBet] = useState(false)
   const [maxSpinsPerSlot, setMaxSpinsPerSlot] = useState(0)
-  const [maxLossLimit, setMaxLossLimit] = useState(0)
+  const [maxLossUsd, setMaxLossUsd] = useState(0)
   const [stopOnMulti, setStopOnMulti] = useState(false)
   const [stopOnMultiplier, setStopOnMultiplier] = useState(10)
   const [minScatterForStop, setMinScatterForStop] = useState(0) // 0=Jeder Bonus, 3/4/5=nur mind. X Scatter
@@ -121,7 +101,6 @@ export default function BonusHuntControl({
   const [currentBalance, setCurrentBalance] = useState(null)
   const [currencyCode, setCurrencyCode] = useState(null)
   const [currencyRates, setCurrencyRates] = useState({})
-  const [statsAgg, setStatsAgg] = useState(() => createEmptyCasinoAggregate())
   const [saveBonusLogs, setSaveBonusLogs] = useState(isSaveBonusLogsEnabled())
   const cancelRef = useRef(false)
   const [hasBonusSlugs, setHasBonusSlugs] = useState(() => new Set(loadHasBonusSlugs()))
@@ -130,13 +109,9 @@ export default function BonusHuntControl({
   const [lastWheelWinner, setLastWheelWinner] = useState(null)
   const [bonusOpeningResults, setBonusOpeningResults] = useState({})
   const [loggerUpdateSignal, setLoggerUpdateSignal] = useState(0)
-  const [showDetailedProgress, setShowDetailedProgress] = useState(false)
-  const [tipCopied, setTipCopied] = useState(false)
-  const [showTipMenu, setShowTipMenu] = useState(false)
   const [huntStartBalanceMinorSnapshot, setHuntStartBalanceMinorSnapshot] = useState(null)
   const [firstOpeningBalanceMinor, setFirstOpeningBalanceMinor] = useState(null)
   const HUNT_SETTINGS_STORAGE_KEY = 'slotbot_bonus_hunt_settings_v2'
-  const tipMenuRef = useRef(null)
   const pendingSpinsRef = useRef([])
   const recentHouseBetsRef = useRef([])
   const recentLoggerBetsRef = useRef([])
@@ -148,8 +123,6 @@ export default function BonusHuntControl({
   const latestBonusOpeningResultsRef = useRef({})
   const huntStartBalanceMinorSnapshotRef = useRef(null)
   const huntCorrelationIdRef = useRef('')
-  const statsWorkerRef = useRef(null)
-  const statsWorkerReqIdRef = useRef(0)
 
   const emitHuntRuntimeEvent = useCallback((eventSource, payload = {}) => {
     const corr = huntCorrelationIdRef.current || generateCorrelationId('hunt')
@@ -168,9 +141,13 @@ export default function BonusHuntControl({
       const parsed = JSON.parse(raw)
       if (parsed?.sourceCurrency) setSourceCurrency(String(parsed.sourceCurrency).toLowerCase())
       if (parsed?.targetCurrency) setTargetCurrency(String(parsed.targetCurrency).toLowerCase())
-      if (Number.isFinite(Number(parsed?.betAmount)) && Number(parsed.betAmount) > 0) setBetAmount(Number(parsed.betAmount))
+      const savedCurrency = String(parsed?.targetCurrency || 'eur').toLowerCase()
+      if (Number(parsed?.stake?.minor) > 0 && parsed.stake.currency) setStake({ minor: Number(parsed.stake.minor), currency: String(parsed.stake.currency) })
+      else if (Number(parsed?.betAmount) > 0 && Number(parsed.betAmount) !== OLD_DEFAULT_BET) setStake({ minor: Number(parsed.betAmount), currency: savedCurrency })
       if (Number.isFinite(Number(parsed?.maxSpinsPerSlot))) setMaxSpinsPerSlot(Math.max(0, Number(parsed.maxSpinsPerSlot)))
-      if (Number.isFinite(Number(parsed?.maxLossLimit))) setMaxLossLimit(Math.max(0, Number(parsed.maxLossLimit)))
+      // Die alte Grenze wurde in Cent verglichen; 50 bleibt deshalb 0,50.
+      if (Number(parsed?.maxLossUsd) > 0) setMaxLossUsd(Number(parsed.maxLossUsd))
+      else if (Number(parsed?.maxLossLimit) > 0) setMaxLossUsd(toUnits(Number(parsed.maxLossLimit), savedCurrency))
       if (typeof parsed?.parallelHuntEnabled === 'boolean') setParallelHuntEnabled(parsed.parallelHuntEnabled)
       if (Number.isFinite(Number(parsed?.maxParallelSlots))) setMaxParallelSlots(Math.max(1, Number(parsed.maxParallelSlots)))
       if (Number.isFinite(Number(parsed?.sessionRefreshSpins))) setSessionRefreshSpins(Math.max(0, Number(parsed.sessionRefreshSpins)))
@@ -184,9 +161,9 @@ export default function BonusHuntControl({
       localStorage.setItem(HUNT_SETTINGS_STORAGE_KEY, JSON.stringify({
         sourceCurrency,
         targetCurrency,
-        betAmount,
+        stake,
         maxSpinsPerSlot,
-        maxLossLimit,
+        maxLossUsd,
         parallelHuntEnabled,
         maxParallelSlots,
         sessionRefreshSpins,
@@ -194,21 +171,7 @@ export default function BonusHuntControl({
         fsGambleTarget,
       }))
     } catch (_) {}
-  }, [sourceCurrency, targetCurrency, betAmount, maxSpinsPerSlot, maxLossLimit, parallelHuntEnabled, maxParallelSlots, sessionRefreshSpins, autoOpenGame, fsGambleTarget])
-
-  useEffect(() => {
-    function handleClickOutside(event) {
-      if (tipMenuRef.current && !tipMenuRef.current.contains(event.target)) {
-        setShowTipMenu(false)
-      }
-    }
-    if (showTipMenu) {
-      document.addEventListener('mousedown', handleClickOutside)
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside)
-    }
-  }, [showTipMenu])
+  }, [sourceCurrency, targetCurrency, stake, maxSpinsPerSlot, maxLossUsd, parallelHuntEnabled, maxParallelSlots, sessionRefreshSpins, autoOpenGame, fsGambleTarget])
 
   useEffect(() => {
     if (!accessToken) return
@@ -289,60 +252,31 @@ export default function BonusHuntControl({
     setTargetCurrency((prev) => pickDefaultCurrency(targetCurrencies, prev, preferredSite))
   }, [selectedSlugs.join(','), slots?.length ?? 0, supportedCurrencies.length, preferredSite, sourceCurrencies, targetCurrencies])
 
+  const wantedStake = useMemo(
+    () => (stake ? convertMinorAmount(stake.minor, stake.currency, sessionTarget, currencyRates) : null),
+    [stake, sessionTarget, currencyRates]
+  )
+  const stakeOptions = useMemo(
+    () => (wantedStake && !huntBetLevels.includes(wantedStake) ? [...huntBetLevels, wantedStake].sort((a, b) => a - b) : huntBetLevels),
+    [huntBetLevels, wantedStake]
+  )
+
+  // Die Auswahl zeigt die Stufen des ersten Slots. Der gewählte Einsatz bleibt dabei stehen.
+  const firstSlot = selectedSlots[0]
   useEffect(() => {
     if (!accessToken || isRunning) return
-    const slot = selectedSlots[0]
-    if (!slot) {
-      setHuntBetLevels(HUNT_BET_LEVELS)
+    const provider = firstSlot ? getProvider(firstSlot.providerId) : null
+    const known = firstSlot?.betLevels?.length ? firstSlot.betLevels : COMMON_BET_LEVELS
+    if (!provider?.startSession) {
+      setHuntBetLevels(known)
       return
     }
-    const provider = getProvider(slot.providerId)
     let cancelled = false
-    const fallbackLevels = slot.betLevels?.length ? slot.betLevels : HUNT_BET_LEVELS
-    if (!provider?.startSession) {
-      setHuntBetLevels(fallbackLevels)
-      if (!fallbackLevels.includes(betAmount)) {
-        const nearest = fallbackLevels.reduce((best, v) =>
-          Math.abs(v - betAmount) < Math.abs(best - betAmount) ? v : best, fallbackLevels[0])
-        setBetAmount(nearest ?? fallbackLevels[0])
-      }
-      return () => { cancelled = true }
-    }
-    provider.startSession(accessToken, slot.slug, sessionSource, sessionTarget)
-      .then((session) => {
-        if (cancelled) return
-        const levels = session?.betLevels?.length ? session.betLevels : fallbackLevels
-        setHuntBetLevels(levels)
-        if (!levels.includes(betAmount)) {
-          const nearest = levels.reduce((best, v) =>
-            Math.abs(v - betAmount) < Math.abs(best - betAmount) ? v : best, levels[0])
-          setBetAmount(nearest ?? levels[0])
-        }
-      })
-      .catch(() => {
-        if (cancelled) return
-        setHuntBetLevels(fallbackLevels)
-        if (!fallbackLevels.includes(betAmount)) {
-          const nearest = fallbackLevels.reduce((best, v) =>
-            Math.abs(v - betAmount) < Math.abs(best - betAmount) ? v : best, fallbackLevels[0])
-          setBetAmount(nearest ?? fallbackLevels[0])
-        }
-      })
+    provider.startSession(accessToken, firstSlot.slug, sessionSource, sessionTarget)
+      .then((session) => { if (!cancelled) setHuntBetLevels(session?.betLevels?.length ? session.betLevels : known) })
+      .catch(() => { if (!cancelled) setHuntBetLevels(known) })
     return () => { cancelled = true }
-  }, [accessToken, isRunning, selectedSlugs.join(','), slots?.length ?? 0, sourceCurrency, targetCurrency])
-
-  const toggleSlot = (slug) => {
-    if (isRunning) return
-    onToggleSlot?.(slug)
-  }
-  const selectAll = () => {
-    if (isRunning) return
-    onSelectAll?.()
-  }
-  const selectNone = () => {
-    if (isRunning) return
-    onSelectNone?.()
-  }
+  }, [accessToken, isRunning, firstSlot?.slug, sessionSource, sessionTarget])
 
   const handleToggleHasBonus = (slug) => {
     if (isRunning) return
@@ -352,7 +286,7 @@ export default function BonusHuntControl({
 
   const handleUncheckAllBonus = () => {
     if (isRunning) return
-    if (!window.confirm('Remove the "has bonus" status for ALL slots?')) return
+    if (!window.confirm(t('Die Markierung „hat Bonus“ bei allen Slots lösen?', 'Clear the “has bonus” mark on all slots?'))) return
     clearHasBonusSlugs()
     setHasBonusSlugs(new Set())
   }
@@ -662,7 +596,29 @@ export default function BonusHuntControl({
       .filter(Boolean)
 
     if (toRun.length === 0) {
-      setError(slugsToRun ? 'No slots available to retry.' : slugs.length > 0 ? 'All selected slots already have a bonus (has bonus).' : 'Select at least one slot.')
+      setError(slugs.length > 0
+        ? getT()('Alle gewählten Slots sind mit „hat Bonus“ markiert.', 'All selected slots are marked as “has bonus”.')
+        : getT()('Wähle mindestens einen Slot.', 'Select at least one slot.'))
+      return
+    }
+    let rates = currencyRates
+    const needsRate = maxLossUsd > 0 || (stake && stake.currency !== sessionTarget)
+    cancelRef.current = false
+    setIsRunning(true)
+    setError('')
+    if (needsRate && !hasStakeRate(sessionTarget, rates)) {
+      rates = await fetchCurrencyRates(accessToken).catch(() => ({}))
+      setCurrencyRates(rates)
+      if (!hasStakeRate(sessionTarget, rates)) {
+        setError(missingRateMessage(sessionTarget))
+        setIsRunning(false)
+        return
+      }
+    }
+    const huntStake = stake ? convertMinorAmount(stake.minor, stake.currency, sessionTarget, rates) : null
+    const maxLossMinor = maxLossUsd > 0 ? convertMinorAmount(toMinor(maxLossUsd, 'usd'), 'usd', sessionTarget, rates) : 0
+    if (cancelRef.current) {
+      setIsRunning(false)
       return
     }
     huntCorrelationIdRef.current = generateCorrelationId('hunt')
@@ -672,10 +628,9 @@ export default function BonusHuntControl({
       maxParallelSlots,
       sourceCurrency,
       targetCurrency,
-      betAmount,
+      betAmount: wantedStake,
     })
 
-    cancelRef.current = false
     setWheelOpenedSlugs(new Set())
     setLastWheelWinner(null)
     setBonusOpeningResults({})
@@ -690,8 +645,6 @@ export default function BonusHuntControl({
     setHuntStartBalanceMinorSnapshot(huntStartSnapshot)
     huntStartBalanceMinorSnapshotRef.current = huntStartSnapshot
     setFirstOpeningBalanceMinor(null)
-    setIsRunning(true)
-    setError('')
     setBetHistory([])
     setCurrentBalance(null)
     setCurrencyCode(null)
@@ -720,9 +673,9 @@ export default function BonusHuntControl({
       const amountAsMinor = rawAmount < 500 ? toMinor(rawAmount, curr) : rawAmount
       const pending = pendingSpinsRef.current
       const tol = (v) => Math.max(1, Math.abs(v) * 0.08)
-      const targetRate = isUsdLikeCurrency(target) ? 1 : Number(currencyRates[target] || 0)
+      const targetRate = isUsdLikeCurrency(target) ? 1 : Number(rates[target] || 0)
       const toUsdFromTarget = (minor) => toUnits(minor, target) * targetRate
-      const hbRate = isUsdLikeCurrency(curr) ? 1 : Number(currencyRates[curr] || 0)
+      const hbRate = isUsdLikeCurrency(curr) ? 1 : Number(rates[curr] || 0)
       // If we cannot value one side in USD, skip cross-currency matching to avoid false 0-valued comparisons.
       if ((curr !== target) && (targetRate <= 0 || hbRate <= 0)) return
       const stakeSendsMajor = rawAmount < 500
@@ -776,7 +729,7 @@ export default function BonusHuntControl({
               if (e.stoppedBonus) {
                 const betValue = amountTargetMinor > 0 ? amountTargetMinor : e.betAmount
                 const curr = String(e.currencyCode || target || targetCurrency || 'usd').toLowerCase()
-                const betConv = convertMinorToUsdMajor(betValue, curr, currencyRates || {})
+                const betConv = convertMinorToUsdMajor(betValue, curr, rates || {})
                 return {
                   ...e,
                   betAmount: betValue,
@@ -790,8 +743,8 @@ export default function BonusHuntControl({
               if (existing > 0 && payoutMinor <= 0) return e
               const betValue = amountTargetMinor > 0 ? amountTargetMinor : e.betAmount
               const curr = String(e.currencyCode || target || targetCurrency || 'usd').toLowerCase()
-              const betConv = convertMinorToUsdMajor(betValue, curr, currencyRates || {})
-              const winConv = convertMinorToUsdMajor(payoutMinor, curr, currencyRates || {})
+              const betConv = convertMinorToUsdMajor(betValue, curr, rates || {})
+              const winConv = convertMinorToUsdMajor(payoutMinor, curr, rates || {})
               return {
                 ...e,
                 // Source of truth: actual stake from houseBets/logger stream (handles provider-specific extra-bet differences).
@@ -806,8 +759,8 @@ export default function BonusHuntControl({
           if (!stoppedBonus && payoutMinor > 0) {
             const betValue = amountTargetMinor > 0 ? amountTargetMinor : pending[idx]?.effectiveBet
             const emitCurr = String(target || targetCurrency || 'usd').toLowerCase()
-            const betConv = convertMinorToUsdMajor(betValue, emitCurr, currencyRates || {})
-            const winConv = convertMinorToUsdMajor(payoutMinor, emitCurr, currencyRates || {})
+            const betConv = convertMinorToUsdMajor(betValue, emitCurr, rates || {})
+            const winConv = convertMinorToUsdMajor(payoutMinor, emitCurr, rates || {})
             const betUsd = Number(betConv?.usd)
             const winUsd = Number(winConv?.usd)
             emitCasinoBetAdded({
@@ -841,7 +794,7 @@ export default function BonusHuntControl({
           ...recentHouseBetsRef.current,
         ].slice(0, 30)
       }
-    })
+    }).catch(() => null) // ohne Live-Abgleich zählen die Antworten der Slots
 
     setHuntState(() => {
       const next = {}
@@ -854,59 +807,74 @@ export default function BonusHuntControl({
     const useParallel = parallelHuntEnabled && maxParallelSlots >= 2 && toRun.length > 1
     const queue = useParallel ? [...toRun] : null
 
+    // Stop beendet auch das Warten zwischen zwei Versuchen, danach wird nichts mehr gesetzt.
+    const pause = async (ms) => {
+      const until = Date.now() + ms
+      while (!cancelRef.current && Date.now() < until) await new Promise((r) => setTimeout(r, 100))
+    }
+    /** Cloudflare-Seiten mehrmals, andere Fehler einmal wiederholen. null = gestoppt. */
+    async function withRetries(call) {
+      let cloudflareTries = 0
+      let otherTries = 0
+      while (!cancelRef.current) {
+        try {
+          return await call()
+        } catch (err) {
+          const again = isCloudflareError(err) ? cloudflareTries++ < CLOUDFLARE_MAX_RETRIES : otherTries++ < 1
+          if (!again) throw err
+          await pause(isCloudflareError(err) ? CLOUDFLARE_RETRY_WAIT_MS : GENERIC_RETRY_WAIT_MS)
+        }
+      }
+      return null
+    }
+
     async function runSingleSlot(slot) {
       const provider = getProvider(slot.providerId)
       if (!provider?.startSession || !provider?.placeBet) {
         setHuntState((h) => ({
           ...h,
-          [slot.slug]: { ...h[slot.slug], status: 'done', spins: 0, totalWagered: 0, error: 'Provider not supported' },
+          [slot.slug]: { ...h[slot.slug], status: 'done', spins: 0, totalWagered: 0, error: getT()('Anbieter wird nicht unterstützt', 'Provider not supported') },
         }))
         return
       }
 
       setHuntState((h) => ({ ...h, [slot.slug]: { ...h[slot.slug], status: 'spinning' } }))
 
-      const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-      let session = null
-      let genericSessionRetryUsed = false
-      for (let sessAttempt = 0; sessAttempt <= CLOUDFLARE_MAX_RETRIES; sessAttempt++) {
-        try {
-          session = await provider.startSession(accessToken, slot.slug, sessionSource, sessionTarget)
-          break
-        } catch (err) {
-          if (sessAttempt < CLOUDFLARE_MAX_RETRIES && isCloudflareError(err)) {
-            await new Promise((r) => setTimeout(r, CLOUDFLARE_RETRY_WAIT_MS))
-            continue
-          }
-          if (!isCloudflareError(err) && !genericSessionRetryUsed) {
-            genericSessionRetryUsed = true
-            await sleep(GENERIC_RETRY_WAIT_MS)
-            continue
-          }
-          setError(`${slot.name}: ${err?.message || 'Session failed'}`)
-          setHuntState((h) => ({ ...h, [slot.slug]: { ...h[slot.slug], status: 'done', error: err?.message } }))
-          return
-        }
+      const finish = (patch) => setHuntState((h) => ({ ...h, [slot.slug]: { ...h[slot.slug], status: 'done', ...patch } }))
+      const newSession = () => withRetries(() => provider.startSession(accessToken, slot.slug, sessionSource, sessionTarget))
+
+      let session
+      try {
+        session = await newSession()
+      } catch (err) {
+        setError(`${slot.name}: ${err?.message || getT()('Keine Verbindung zum Slot', 'Session failed')}`)
+        finish({ error: err?.message || 'Session failed' })
+        return
       }
+      if (!session) return // gestoppt
+
+      const picked = stakeForSlot(session.betLevels, huntStake)
+      if (!picked.stake) {
+        finish({ skipped: true, note: picked.tooHigh
+          ? getT()(`Mindesteinsatz ${formatBetLabel(picked.tooHigh, sessionTarget)}`, `Minimum stake ${formatBetLabel(picked.tooHigh, sessionTarget)}`)
+          : getT()('Keine Einsatzstufen bekannt, bitte einen Einsatz wählen', 'No stake levels known, please choose a stake') })
+        return
+      }
+      const betAmount = picked.stake
 
       let slotSpins = 0
       let slotWagered = 0
+      let slotWon = 0
       let gotBonus = false
+      let noExtraBet = false
       let spinsSinceRefresh = 0
       let lastBalance = session?.initialBalance ?? null
-      const initialBalance = session?.initialBalance ?? lastBalance ?? 0
       let genericSpinRetryUsed = false
 
       while (!cancelRef.current && !gotBonus) {
-        if (maxLossLimit > 0 && initialBalance != null && lastBalance != null) {
-          const netLoss = initialBalance - lastBalance
-          if (netLoss >= maxLossLimit) {
-            setHuntState((h) => ({
-              ...h,
-              [slot.slug]: { status: 'done', spins: slotSpins, totalWagered: slotWagered, stoppedLoss: true },
-            }))
-            break
-          }
+        if (maxLossMinor > 0 && slotWagered - slotWon >= maxLossMinor) {
+          finish({ spins: slotSpins, totalWagered: slotWagered, stoppedLoss: true })
+          break
         }
         if (maxSpinsPerSlot > 0 && slotSpins >= maxSpinsPerSlot) {
           setHuntState((h) => ({
@@ -923,28 +891,12 @@ export default function BonusHuntControl({
 
         try {
           if (sessionRefreshSpins > 0 && spinsSinceRefresh >= sessionRefreshSpins) {
-            let genericRefreshRetryUsed = false
-            for (let srAttempt = 0; srAttempt <= CLOUDFLARE_MAX_RETRIES; srAttempt++) {
-              try {
-                session = await provider.startSession(accessToken, slot.slug, sessionSource, sessionTarget)
-                spinsSinceRefresh = 0
-                break
-              } catch (srErr) {
-                if (srAttempt < CLOUDFLARE_MAX_RETRIES && isCloudflareError(srErr)) {
-                  await new Promise((r) => setTimeout(r, CLOUDFLARE_RETRY_WAIT_MS))
-                  continue
-                }
-                if (!isCloudflareError(srErr) && !genericRefreshRetryUsed) {
-                  genericRefreshRetryUsed = true
-                  await sleep(GENERIC_RETRY_WAIT_MS)
-                  continue
-                }
-                throw srErr
-              }
-            }
+            session = await newSession()
+            if (!session) break
+            spinsSinceRefresh = 0
           }
 
-          const useExtraBet = extraBet && !isSlotNoExtraBet(slot.slug)
+          const useExtraBet = extraBet && !noExtraBet && !isSlotNoExtraBet(slot.slug)
           const placeBetOpts = {
             slotSlug: slot.slug,
             skipContinueOnBonus: true,
@@ -952,66 +904,30 @@ export default function BonusHuntControl({
             ...(gambleOption && supportsFsGamble({ slug: slot.slug }) ? { fsGambleTarget } : {}),
             ...(minScatterForStop >= 1 ? { skipContinueIfBonusMinScatter: minScatterForStop } : {}),
           }
-          let result
           let usedExtraBet = useExtraBet
-          let lastPlaceBetErr = null
-          let genericPlaceBetRetryUsed = false
-          for (let cfAttempt = 0; cfAttempt <= CLOUDFLARE_MAX_RETRIES; cfAttempt++) {
-            try {
-              result = await provider.placeBet(session, betAmount, useExtraBet, false, placeBetOpts)
-              lastPlaceBetErr = null
-              break
-            } catch (err) {
-              lastPlaceBetErr = err
-              if (cfAttempt < CLOUDFLARE_MAX_RETRIES && isCloudflareError(err)) {
-                await new Promise((r) => setTimeout(r, CLOUDFLARE_RETRY_WAIT_MS))
-                continue
-              }
-              if (!isCloudflareError(err) && !genericPlaceBetRetryUsed) {
-                genericPlaceBetRetryUsed = true
-                await sleep(GENERIC_RETRY_WAIT_MS)
-                continue
-              }
-              if (useExtraBet) {
-                let noExtraOk = false
-                let genericNoExtraRetryUsed = false
-                for (let neAttempt = 0; neAttempt <= CLOUDFLARE_MAX_RETRIES && !noExtraOk; neAttempt++) {
-                  try {
-                    session = await provider.startSession(accessToken, slot.slug, sessionSource, sessionTarget)
-                    spinsSinceRefresh = 0
-                    if (session?.initialBalance != null) lastBalance = session.initialBalance
-                    result = await provider.placeBet(session, betAmount, false, false, placeBetOpts)
-                    addSlotNoExtraBet(slot.slug)
-                    usedExtraBet = false
-                    lastPlaceBetErr = null
-                    noExtraOk = true
-                  } catch (retryErr) {
-                    if (neAttempt < CLOUDFLARE_MAX_RETRIES && isCloudflareError(retryErr)) {
-                      await new Promise((r) => setTimeout(r, CLOUDFLARE_RETRY_WAIT_MS))
-                      continue
-                    }
-                    if (!isCloudflareError(retryErr) && !genericNoExtraRetryUsed) {
-                      genericNoExtraRetryUsed = true
-                      await sleep(GENERIC_RETRY_WAIT_MS)
-                      continue
-                    }
-                    setError(`${slot.name}: ${retryErr?.message || 'Spin failed'}`)
-                    setHuntState((h) => ({ ...h, [slot.slug]: { ...h[slot.slug], status: 'done', error: retryErr?.message } }))
-                    return
-                  }
-                }
-                if (noExtraOk) break
-              }
-              throw lastPlaceBetErr
-            }
+          let result
+          try {
+            result = await withRetries(() => provider.placeBet(session, betAmount, useExtraBet, false, placeBetOpts))
+          } catch (err) {
+            if (!useExtraBet) throw err
+            // Manche Slots lehnen den Extra-Einsatz ab: mit neuer Session ohne ihn weiterspielen.
+            result = await withRetries(async () => {
+              session = await provider.startSession(accessToken, slot.slug, sessionSource, sessionTarget)
+              spinsSinceRefresh = 0
+              if (session?.initialBalance != null) lastBalance = session.initialBalance
+              return cancelRef.current ? null : provider.placeBet(session, betAmount, false, false, placeBetOpts)
+            })
+            usedExtraBet = false
+            noExtraBet = true
           }
-          if (lastPlaceBetErr) throw lastPlaceBetErr
+          if (!result) break // gestoppt
           const { data, nextSeq, session: updatedSession, initialBonusScatter } = result
           session = updatedSession || { ...session, seq: nextSeq }
           spinsSinceRefresh += 1
 
           const effectiveBet = getEffectiveBetAmount(betAmount, usedExtraBet, slot.slug, session)
           const parsed = parseBetResponse(data, effectiveBet)
+          if (!parsed.success) throw new Error(parsed.error || getT()('Spin abgelehnt', 'Spin rejected'))
           // Stake Engine meldet jeden Bonus als „fs“ – getImpliedScatterLevel (Hacksaw) würde daraus immer 3 machen.
           const scatterForStat = initialBonusScatter ??
             (data?._stakeEngine ? parsed.scatterCount : null) ??
@@ -1066,13 +982,14 @@ export default function BonusHuntControl({
             if (BONUS_HUNT_DEBUG) console.log('[BH spin] recentHb match → win', { parsedWin: parsed.winAmount, winFromHb: winAmount, hb: { rawPayout: hb.rawPayout, curr: hb.curr, stakeSendsMajor } })
             recentHouseBetsRef.current = recentHb.filter((_, i) => i !== hbIdx)
           }
+          slotWon += winAmount || 0
           if (parsed.balance != null) lastBalance = parsed.balance
 
           if (parsed.balance != null) {
             if (BONUS_HUNT_DEBUG) {
               const curr = parsed.currencyCode || targetCurrency
               const u = toUnits(parsed.balance, curr)
-              const rate = isUsdLikeCurrency((curr || '').toLowerCase()) ? 1 : Number(currencyRates[(curr || '').toLowerCase()] || 0)
+              const rate = isUsdLikeCurrency((curr || '').toLowerCase()) ? 1 : Number(rates[(curr || '').toLowerCase()] || 0)
               const usd = rate > 0 ? u * rate : null
               console.log('[BH balance]', { raw: parsed.balance, curr, units: u, usdEst: usd != null ? usd.toFixed(2) : 'n/a(no-rate)' })
             }
@@ -1126,8 +1043,8 @@ export default function BonusHuntControl({
             { slotSlug: slot.slug, effectiveBet, baseBet: betAmount, historyId, stoppedBonus: shouldStopOnBonus },
           ]
           const huntCurr = String(parsed.currencyCode || targetCurrency || 'usd').toLowerCase()
-          const huntBetConv = convertMinorToUsdMajor(effectiveBet, huntCurr, currencyRates || {})
-          const huntWinConv = convertMinorToUsdMajor(winAmount, huntCurr, currencyRates || {})
+          const huntBetConv = convertMinorToUsdMajor(effectiveBet, huntCurr, rates || {})
+          const huntWinConv = convertMinorToUsdMajor(winAmount, huntCurr, rates || {})
           const huntBetUsd = Number(huntBetConv?.usd)
           const huntWinUsd = Number(huntWinConv?.usd)
           emitCasinoBetAdded({
@@ -1148,6 +1065,7 @@ export default function BonusHuntControl({
               id: historyId,
               slotSlug: slot.slug,
               slotName: slot.name,
+              currencyCode: huntCurr,
               betAmount: effectiveBet,
               winAmount: statWinAmount,
               isBonus: parsed.isBonus || (scatterForStat != null && scatterForStat >= 3),
@@ -1156,19 +1074,19 @@ export default function BonusHuntControl({
               stoppedBonus: shouldStopOnBonus,
               betUsdSnapshotMajor: (() => {
                 const curr = String(parsed.currencyCode || targetCurrency || 'usd').toLowerCase()
-                const conv = convertMinorToUsdMajor(effectiveBet, curr, currencyRates || {})
+                const conv = convertMinorToUsdMajor(effectiveBet, curr, rates || {})
                 const usd = Number(conv?.usd)
                 return Number.isFinite(usd) ? usd : undefined
               })(),
               winUsdSnapshotMajor: (() => {
                 const curr = String(parsed.currencyCode || targetCurrency || 'usd').toLowerCase()
-                const conv = convertMinorToUsdMajor(statWinAmount, curr, currencyRates || {})
+                const conv = convertMinorToUsdMajor(statWinAmount, curr, rates || {})
                 const usd = Number(conv?.usd)
                 return Number.isFinite(usd) ? usd : undefined
               })(),
               fxRateSnapshot: (() => {
                 const curr = String(parsed.currencyCode || targetCurrency || 'usd').toLowerCase()
-                const conv = convertMinorToUsdMajor(effectiveBet, curr, currencyRates || {})
+                const conv = convertMinorToUsdMajor(effectiveBet, curr, rates || {})
                 const r = Number(conv?.fxRate)
                 return Number.isFinite(r) ? r : undefined
               })(),
@@ -1176,16 +1094,10 @@ export default function BonusHuntControl({
           ])
 
           if (lastBalance != null && (lastBalance <= 0 || lastBalance < effectiveBet)) {
-            setHuntState((h) => ({
-              ...h,
-              [slot.slug]: {
-                status: 'done',
-                spins: slotSpins,
-                totalWagered: slotWagered,
-                balanceEmpty: true,
-              },
-            }))
-            setError(lastBalance <= 0 ? 'Balance empty - bonus hunt stopped.' : 'Balance too low for the next bet.')
+            finish({ spins: slotSpins, totalWagered: slotWagered, balanceEmpty: true })
+            setError(lastBalance <= 0
+              ? getT()('Guthaben leer, die Jagd ist gestoppt.', 'Balance empty, the hunt has stopped.')
+              : getT()('Das Guthaben reicht nicht für den nächsten Einsatz.', 'Balance too low for the next bet.'))
             cancelRef.current = true
             return
           }
@@ -1214,11 +1126,13 @@ export default function BonusHuntControl({
         } catch (err) {
           if (!isCloudflareError(err) && !genericSpinRetryUsed) {
             genericSpinRetryUsed = true
-            await sleep(GENERIC_RETRY_WAIT_MS)
+            await pause(GENERIC_RETRY_WAIT_MS)
+            // Eine abgelaufene Verbindung würde den nächsten Versuch gleich wieder scheitern lassen.
+            session = (await newSession().catch(() => null)) ?? session
             continue
           }
-          setError(`${slot.name}: ${err?.message || 'Spin failed'}`)
-          setHuntState((h) => ({ ...h, [slot.slug]: { ...h[slot.slug], status: 'done', error: err?.message } }))
+          setError(`${slot.name}: ${err?.message || getT()('Spin fehlgeschlagen', 'Spin failed')}`)
+          finish({ error: err?.message || 'Spin failed' })
           break
         }
 
@@ -1226,24 +1140,28 @@ export default function BonusHuntControl({
       }
     }
 
-    if (useParallel) {
-      const runWorker = async () => {
-        while (queue.length > 0 && !cancelRef.current) {
-          const slot = queue.shift()
-          if (!slot) break
+    try {
+      if (useParallel) {
+        const runWorker = async () => {
+          while (queue.length > 0 && !cancelRef.current) {
+            const slot = queue.shift()
+            if (!slot) break
+            await runSingleSlot(slot)
+          }
+        }
+        const workerCount = Math.min(maxParallelSlots, toRun.length)
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
+      } else {
+        for (const slot of toRun) {
+          if (cancelRef.current) break
           await runSingleSlot(slot)
         }
       }
-      const workerCount = Math.min(maxParallelSlots, toRun.length)
-      await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
-    } else {
-      for (const slot of toRun) {
-        if (cancelRef.current) break
-        await runSingleSlot(slot)
-      }
+    } finally {
+      // Nach Stop bleiben die übrigen Slots offen und lassen sich fortsetzen.
+      setHuntState((h) => Object.fromEntries(Object.entries(h).map(([slug, state]) => [slug, state.status === 'done' ? state : { ...state, status: 'stopped' }])))
+      setIsRunning(false)
     }
-
-    setIsRunning(false)
     emitHuntRuntimeEvent('hunt.complete', {
       cancelled: !!cancelRef.current,
       slotsProcessed: toRun.length,
@@ -1270,1061 +1188,196 @@ export default function BonusHuntControl({
     emitHuntRuntimeEvent('hunt.stop', { reason: 'manual-stop' })
   }
 
-  const statsCurrency = String(currencyCode || targetCurrency || sourceCurrency || 'usdc').toLowerCase()
-  const statsCurrencyRateMissing = !isUsdLikeCurrency(statsCurrency) && !(Number(currencyRates[statsCurrency] || 0) > 0)
-  const fxMissingCount = useMemo(() => {
-    let count = 0
-    for (const b of betHistory) {
-      const c = String(b?.currencyCode || statsCurrency || '').toLowerCase()
-      if (isUsdLikeCurrency(c)) continue
-      const rate = Number(currencyRates[c] || 0)
-      if (!(rate > 0) && ((Number(b?.betAmount) || 0) > 0 || (Number(b?.winAmount) || 0) > 0 || b?.balance != null)) {
-        count += 1
-      }
-    }
-    return count
-  }, [betHistory, currencyRates, statsCurrency])
-  const toUsd = (v, curr) => {
-    const c = (curr || statsCurrency || 'usdc').toLowerCase()
-    const units = toUnits(v, c)
-    if (isUsdLikeCurrency(c)) return units
-    const rate = c ? Number(currencyRates[c] || 0) : 0
-    return rate > 0 ? units * rate : 0
-  }
-  const format = (v) => `$${toUsd(v, statsCurrency).toFixed(2)}`
-  const formatWithUsd = (v, displayCurr) => `$${toUsd(v, displayCurr || statsCurrency).toFixed(2)}`
+  const statsCurrency = String(currencyCode || sessionTarget || 'usdc').toLowerCase()
+  const toUsd = (minor, code = statsCurrency) => Number(convertMinorToUsdMajor(Number(minor) || 0, code, currencyRates).usd) || 0
 
-  const BONUS_HUNT_DEBUG = typeof window !== 'undefined' && window.localStorage?.getItem('bonus_hunt_debug') === '1'
+  // Verlauf und Summen einmal pro Sekunde, nicht bei jedem Spin.
+  const sampledBets = useSampled(betHistory, 1000)
+  const runNetUsd = useMemo(() => {
+    if (!sampledBets.length) return null
+    return sampledBets.reduce((sum, bet) => {
+      const { betUsd, winUsd } = entryUsdMajors(bet, currencyRates)
+      return sum + winUsd - betUsd
+    }, 0)
+  }, [sampledBets, currencyRates])
+  useRunControl('bonus-hunt', stopHunt, runNetUsd, () => {
+    cancelRef.current = true
+  })
 
-  const doneCount = Object.values(huntState).filter((h) => h?.status === 'done' && !h?.skipped && !h?.stoppedLoss && !h?.balanceEmpty && !h?.error).length
-  const huntComplete = !isRunning && Object.keys(huntState).length > 0 &&
-    Object.values(huntState).every((h) => h?.status === 'done')
-  const completedBonusSlots = useMemo(() => {
-    if (!huntComplete) return []
-    return Object.keys(huntState)
-      .filter((slug) => {
-        const h = huntState[slug]
-        return h?.status === 'done' && !h?.skipped && !h?.stoppedLoss && !h?.balanceEmpty && !h?.error
-      })
-      .map((slug) => slots.find((s) => s.slug === slug))
-      .filter(Boolean)
-  }, [huntComplete, huntState, slots])
+  const huntSlugs = Object.keys(huntState)
+  const huntOver = !isRunning && huntSlugs.length > 0
+  const remainingSlugs = huntOver ? openHuntSlugs(huntState).filter((slug) => !hasBonusSlugs.has(slug)) : []
+  const resultRows = huntSlugs.map((slug) => ({ slug, name: slotNameBySlug.get(slug) || slug, state: huntState[slug] }))
 
-  const wheelSlots = useMemo(() => {
-    const bySlug = new Map()
-    for (const s of completedBonusSlots) bySlug.set(s.slug, s)
-    for (const s of selectedSlots) {
-      if (hasBonusSlugs.has(s.slug) && !bySlug.has(s.slug)) bySlug.set(s.slug, s)
-    }
-    return Array.from(bySlug.values())
-  }, [completedBonusSlots, selectedSlots, hasBonusSlugs])
-  const skippedCount = Object.values(huntState).filter((h) => h?.skipped || h?.stoppedLoss).length
-  const totalSpins = Object.values(huntState).reduce((s, h) => s + (h?.spins || 0), 0)
-  const totalWageredFromHistory = betHistory.reduce((sum, b) => sum + (Number(b?.betAmount) || 0), 0)
-  const totalWageredFromState = Object.values(huntState).reduce((s, h) => s + (h?.totalWagered || 0), 0)
-  const totalWagered = totalWageredFromHistory > 0 ? totalWageredFromHistory : totalWageredFromState
-  useEffect(() => {
-    if (!BONUS_HUNT_STATS_WORKER_ENABLED || typeof Worker === 'undefined') {
-      setStatsAgg(recomputeCasinoAggregate(betHistory, currencyRates))
-      return
-    }
-    if (!statsWorkerRef.current) {
-      try {
-        const worker = new Worker(new URL('../workers/casinoStatsAggregate.worker.js', import.meta.url), { type: 'module' })
-        worker.onmessage = (ev) => {
-          const payload = ev?.data || {}
-          if ((Number(payload?.reqId) || 0) !== statsWorkerReqIdRef.current) return
-          if (payload?.agg) {
-            setStatsAgg(payload.agg)
-            return
-          }
-          setStatsAgg(recomputeCasinoAggregate(betHistory, currencyRates))
-        }
-        worker.onerror = () => {
-          setStatsAgg(recomputeCasinoAggregate(betHistory, currencyRates))
-        }
-        statsWorkerRef.current = worker
-      } catch {
-        setStatsAgg(recomputeCasinoAggregate(betHistory, currencyRates))
-        return
-      }
-    }
-    statsWorkerReqIdRef.current += 1
-    const reqId = statsWorkerReqIdRef.current
-    try {
-      statsWorkerRef.current.postMessage({ reqId, betHistory, currencyRates })
-    } catch {
-      setStatsAgg(recomputeCasinoAggregate(betHistory, currencyRates))
-    }
+  // Zum Öffnen: in dieser Jagd gefundene Boni und von Hand markierte Slots.
+  const openable = useMemo(() => {
+    const slugs = new Set(Object.keys(huntState).filter((slug) => hasFoundBonus(huntState[slug])))
+    for (const slug of selectedSlugs) if (hasBonusSlugs.has(slug)) slugs.add(slug)
+    return [...slugs].map((slug) => slots.find((slot) => slot.slug === slug)).filter(Boolean)
+  }, [huntState, selectedSlugs, hasBonusSlugs, slots])
+
+  const openings = Object.values(bonusOpeningResults)
+  const resolvedOpenings = openings.filter((entry) => entry?.status === 'resolved' && Number(entry?.payoutMinor) > 0)
+  const pendingOpenings = openings.filter((entry) => entry?.status === 'opened' || entry?.status === 'closed_pending')
+  const openingWonUsd = resolvedOpenings.reduce((sum, entry) => sum + toUsd(entry.payoutMinor), 0)
+  const openingLeft = Math.max(0, openable.length - resolvedOpenings.length)
+  // Was die Jagd gekostet hat: Differenz des Guthabens vom Start bis zum ersten geöffneten Bonus.
+  const huntCostUsd = useMemo(() => {
+    const first = betHistory.find((bet) => bet?.balance != null)
+    const start = huntStartBalanceMinorSnapshot ?? (first
+      ? Number(first.balance) + (Number(first.betAmount) || 0) - (first.stoppedBonus ? 0 : Number(first.winAmount) || 0)
+      : null)
+    const end = firstOpeningBalanceMinor ?? currentBalance
+    if (start == null || end == null) return 0
+    return Math.max(0, Number(convertMinorToUsdMajor(start - end, statsCurrency, currencyRates).usd) || 0)
+  }, [betHistory, huntStartBalanceMinorSnapshot, firstOpeningBalanceMinor, currentBalance, statsCurrency, currencyRates])
+  const openingNetUsd = openingWonUsd - huntCostUsd
+  const stakeUsd = useMemo(() => {
+    const bets = betHistory.filter((bet) => Number(bet?.betAmount) > 0)
+    return bets.length ? bets.reduce((sum, bet) => sum + entryUsdMajors(bet, currencyRates).betUsd, 0) / bets.length : 0
   }, [betHistory, currencyRates])
+  const neededUsd = openingLeft > 0 ? Math.max(0, -openingNetUsd) / openingLeft : 0
 
-  useEffect(() => {
-    return () => {
-      if (!statsWorkerRef.current) return
-      try {
-        statsWorkerRef.current.terminate()
-      } catch {
-      }
-      statsWorkerRef.current = null
-    }
-  }, [])
-
-  const statsSnapshot = useMemo(() => {
-    return aggregateToStatsSnapshot(statsAgg, {
-      wsBalance: currentBalance,
-      effectiveTarget: statsCurrency,
-      rates: currencyRates,
-    })
-  }, [statsAgg, currentBalance, statsCurrency, currencyRates])
-  const fmtUsdCents = (v) => `$${(Number(v || 0) / 100).toFixed(2)}`
-  const progressRows = useMemo(() => {
-    return selectedSlugs
-      .map((slug) => ({ slot: slots.find((s) => s.slug === slug), state: huntState[slug] }))
-      .filter(({ slot }) => slot)
-  }, [selectedSlugs, slots, huntState])
-  const slotWageredByHistory = useMemo(() => {
-    const map = {}
-    for (const b of betHistory) {
-      const slug = b?.slotSlug
-      if (!slug) continue
-      map[slug] = (map[slug] || 0) + (Number(b?.betAmount) || 0)
-    }
-    return map
-  }, [betHistory])
-  const sliderBonusSlots = useMemo(() => {
-    const source = huntComplete ? wheelSlots : selectedSlots
-    return source.filter((slot) => hasBonusSlugs.has(slot.slug))
-  }, [huntComplete, wheelSlots, selectedSlots, hasBonusSlugs])
-  const openedBonusCount = useMemo(
-    () => sliderBonusSlots.filter((slot) => wheelOpenedSlugs.has(slot.slug)).length,
-    [sliderBonusSlots, wheelOpenedSlugs]
-  )
-  const openingEntries = useMemo(() => Object.values(bonusOpeningResults), [bonusOpeningResults])
-  const resolvedOpeningEntries = useMemo(
-    () => openingEntries.filter((entry) => entry?.status === 'resolved' && Number(entry?.payoutMinor) > 0),
-    [openingEntries]
-  )
-  const openingInProgressEntries = useMemo(
-    () => openingEntries.filter((entry) => entry?.status === 'opened' || entry?.status === 'closed_pending'),
-    [openingEntries]
-  )
-  const huntStartBalanceMinor = useMemo(() => {
-    if (huntStartBalanceMinorSnapshot != null && Number.isFinite(Number(huntStartBalanceMinorSnapshot))) {
-      return Number(huntStartBalanceMinorSnapshot)
-    }
-    const firstWithBalance = betHistory.find((b) => b?.balance != null)
-    if (!firstWithBalance) return null
-    const firstBet = Number(firstWithBalance?.betAmount || 0)
-    const firstWin = firstWithBalance?.stoppedBonus ? 0 : Number(firstWithBalance?.winAmount || 0)
-    return Number(firstWithBalance.balance || 0) + firstBet - firstWin
-  }, [betHistory, huntStartBalanceMinorSnapshot])
-  const latestKnownBalanceMinor = useMemo(() => {
-    if (currentBalance != null && Number.isFinite(Number(currentBalance))) return Number(currentBalance)
-    const latestWithBalance = [...betHistory].reverse().find((b) => b?.balance != null)
-    if (latestWithBalance?.balance != null && Number.isFinite(Number(latestWithBalance.balance))) {
-      return Number(latestWithBalance.balance)
-    }
-    return null
-  }, [currentBalance, betHistory])
-  const openingReferenceBalanceMinor = useMemo(() => {
-    if (firstOpeningBalanceMinor != null && Number.isFinite(Number(firstOpeningBalanceMinor))) {
-      return Number(firstOpeningBalanceMinor)
-    }
-    // Falls das erste Opening-Snapshot fehlte: best effort mit aktueller/letzter bekannter Balance.
-    if (openingEntries.length > 0 && latestKnownBalanceMinor != null) return Number(latestKnownBalanceMinor)
-    return null
-  }, [firstOpeningBalanceMinor, openingEntries.length, latestKnownBalanceMinor])
-  const openingCostMinorFromBalance = useMemo(() => {
-    if (huntStartBalanceMinor == null || openingReferenceBalanceMinor == null) return null
-    return Math.max(0, Math.round(Number(huntStartBalanceMinor) - Number(openingReferenceBalanceMinor)))
-  }, [huntStartBalanceMinor, openingReferenceBalanceMinor])
-  const openingTotalWinMinor = resolvedOpeningEntries.reduce((sum, entry) => sum + Number(entry.payoutMinor || 0), 0)
-  const openingTotalWinUsd = toUsd(openingTotalWinMinor, statsCurrency)
-  // Opening-Stats basieren ausschließlich auf Balance-Differenz (nicht auf Gesamt-Wager/Umsatz).
-  const openingCostUsd = toUsd(openingCostMinorFromBalance ?? 0, statsCurrency)
-  const openingProfitUsd = openingTotalWinUsd - openingCostUsd
-  const openingProfitPct = openingCostUsd > 0 ? (openingProfitUsd / openingCostUsd) * 100 : 0
-  const remainingForBreakEvenUsd = Math.max(0, openingCostUsd - openingTotalWinUsd)
-  const remainingBonusCount = Math.max(0, (sliderBonusSlots?.length || 0) - resolvedOpeningEntries.length)
-  const avgNeedPerBonusUsd = remainingBonusCount > 0 ? remainingForBreakEvenUsd / remainingBonusCount : 0
-  const avgStakeMinor = useMemo(() => {
-    const openedResolvedStakes = resolvedOpeningEntries
-      .map((entry) => Number(entry?.wagerMinor || 0))
-      .filter((n) => Number.isFinite(n) && n > 0)
-    if (openedResolvedStakes.length > 0) {
-      return openedResolvedStakes.reduce((sum, n) => sum + n, 0) / openedResolvedStakes.length
-    }
-    const bets = betHistory.filter((b) => Number(b?.betAmount) > 0)
-    if (bets.length === 0) return Number(betAmount || 0)
-    return bets.reduce((sum, b) => sum + Number(b.betAmount || 0), 0) / bets.length
-  }, [betAmount, betHistory, resolvedOpeningEntries])
-  const avgStakeUsd = toUsd(avgStakeMinor, statsCurrency)
-  const avgNeedMultiPerBonus = avgStakeUsd > 0 ? avgNeedPerBonusUsd / avgStakeUsd : 0
-  const allOpenedAndResolved = (sliderBonusSlots?.length || 0) > 0 && resolvedOpeningEntries.length >= sliderBonusSlots.length
-
-  const getDisplayWin = (b) => {
-    if (b?.stoppedBonus) return 0
-    const win = b?.winAmount ?? 0
-    return win
+  const currencyGroups = {
+    source: preferredSite === 'eu'
+      ? [{ label: t('Konto', 'Account'), options: goldOpts }]
+      : [{ label: t('Krypto', 'Crypto'), options: sourceCryptoOpts }, { label: 'Fiat', options: sourceFiatOpts }],
+    target: [{ label: 'Fiat', options: targetFiatOpts }, { label: t('Krypto', 'Crypto'), options: targetCryptoOpts }],
   }
-
-  function handleRetrySkipped() {
-    const skippedSlugs = Object.entries(huntState)
-      .filter(([, h]) => h?.skipped || h?.stoppedLoss)
-      .map(([slug]) => slug)
-    if (skippedSlugs.length > 0) runHunt(skippedSlugs)
-  }
+  const toHunt = selectedSlots.filter((slot) => !hasBonusSlugs.has(slot.slug)).length
+  const moreRules = [maxSpinsPerSlot > 0, stopOnMulti, minScatterForStop > 0, sessionRefreshSpins > 0, gambleOption, parallelHuntEnabled].filter(Boolean).length
 
   return (
-    <div className="bonushunt-root" style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-      {(selectedSlots.length >= 2 || (huntComplete && wheelSlots.length >= 2)) && (
-        <div className="casino-card" style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem', padding: '1.25rem' }}>
-          {huntComplete && <div style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--accent)', letterSpacing: '0.02em' }}>Bonus opening - choose the next bonus</div>}
-          {sliderBonusSlots.length > 0 && (
-            <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-              Opened: <span style={{ color: 'var(--accent)' }}>{openedBonusCount}</span> / {sliderBonusSlots.length}
-            </div>
-          )}
-          <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center' }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={autoOpenGame}
-                onChange={(e) => setAutoOpenGame(e.target.checked)}
-              />
-              Auto Open Game
-            </label>
-            <button
-              type="button"
-              className={styles.btnSecondary}
-              disabled={!lastWheelWinner?.slug}
-              onClick={() => {
-                if (!lastWheelWinner?.slug) return
-                void openBonusGamePopup(lastWheelWinner, 'manual')
-              }}
-            >
-              Open Game
-            </button>
-            {lastWheelWinner?.name && (
-              <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                Current: <strong style={{ color: 'var(--text)' }}>{lastWheelWinner.name}</strong>
-              </span>
+    <div className="kit kit-split bonushunt-root">
+      <div className="kit-main">
+        {huntSlugs.length > 0 && (
+          <HuntResults
+            rows={resultRows}
+            running={isRunning}
+            bets={sampledBets}
+            rates={currencyRates}
+            balance={currentBalance == null ? null : formatUsd(toUsd(currentBalance))}
+            missingRate={hasStakeRate(statsCurrency, currencyRates) ? null : t(
+              `Kein Wechselkurs für ${statsCurrency.toUpperCase()}, die Dollar-Beträge fehlen deshalb.`,
+              `No exchange rate for ${statsCurrency.toUpperCase()}, so dollar amounts are missing.`
             )}
-          </div>
-          <SlotSlider
-            slots={huntComplete ? wheelSlots : selectedSlots}
-            bonusSlots={huntComplete ? wheelSlots.filter(slot => hasBonusSlugs.has(slot.slug)) : selectedSlots.filter(slot => hasBonusSlugs.has(slot.slug))}
-            disabled={isRunning}
-            openedSlugs={wheelOpenedSlugs}
-            onWinner={(slot) => {
-              if (!slot?.slug) return
-              setLastWheelWinner(slot)
-              setWheelOpenedSlugs((prev) => new Set([...prev, slot.slug]))
-              if (autoOpenGame) {
-                void openBonusGamePopup(slot, 'auto')
-              }
-              if (huntComplete) {
-                // Bei Bonus Opening entfernen wir ihn NICHT aus hasBonusSlugs,
-                // damit er in der Liste als "Bonus" bleibt, aber als "Opened" markiert wird.
-                // removeHasBonusSlug(slot.slug) // <--- ENTFERNT
-                // setHasBonusSlugs(new Set(loadHasBonusSlugs())) // <--- ENTFERNT
-                // Wir verlassen uns rein auf wheelOpenedSlugs für die Anzeige "OPENED".
-              }
-            }}
+            hasBonus={hasBonusSlugs}
+            opened={wheelOpenedSlugs}
+            openings={bonusOpeningResults}
+            toUsd={toUsd}
+            onToggleHasBonus={handleToggleHasBonus}
           />
-        </div>
-      )}
+        )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))', gap: '1.25rem', alignItems: 'start' }}>
-      <div className="casino-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', minWidth: 0 }}>
-        <h3 className="casino-card-header" style={{ marginBottom: '0.5rem' }}>
-          <span className="casino-card-header-accent"></span>
-          Slots & Settings
-        </h3>
-        <div className={styles.section}>
-          <span className={styles.label}>Slots</span>
-        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '0.35rem' }}>
-          <select value={loadedSetId} onChange={(e) => onLoadSlotSet?.(e.target.value)} className={styles.select} style={{ width: 'auto', minWidth: 120 }} disabled={isRunning}>
-            <option value="">— Load slot set —</option>
-            {slotSets.map((s) => (
-              <option key={s.id} value={s.id}>{s.name} ({(s.slugs || s.slots || []).length})</option>
-            ))}
-          </select>
-          <button type="button" onClick={() => onSaveSlotSet?.()} disabled={isRunning || selectedSlugs.length === 0} className={styles.btnSecondary}>
-            Save
-          </button>
-          {loadedSetId && (
-            <button type="button" onClick={() => onDeleteSlotSet?.()} disabled={isRunning} className={styles.btnSecondary} style={{ color: 'var(--error)' }}>
-              Delete
-            </button>
-          )}
-          <span style={{ flex: 1 }} />
-          <button type="button" onClick={selectAll} className={styles.btnSecondary} disabled={isRunning}>All</button>
-          <button type="button" onClick={selectNone} className={styles.btnSecondary} disabled={isRunning}>None</button>
-          <button type="button" onClick={handleUncheckAllBonus} className={styles.btnSecondary} style={{ color: 'var(--text)' }} disabled={isRunning}>Uncheck Bonus</button>
-          <button
-            type="button"
-            onClick={() => {
-              const names = selectedSlots.map((s) => s.name || s.slug).join('\n')
-              if (names) navigator.clipboard?.writeText(names)
-            }}
-            className={styles.btnSecondary} style={{ padding: '0.35rem 0.5rem', fontSize: '0.75rem' }}
-            disabled={isRunning || selectedSlots.length === 0}
-            title="Copy names for WheelOfNames.com (one name per line)"
-          >
-            🎡 Copy
-          </button>
-        </div>
-        <SlotSelectMulti
-          slots={slots}
-          selectedSlugs={selectedSlugs}
-          onToggle={toggleSlot}
-          hasBonusSlugs={hasBonusSlugs}
-          favorites={favorites}
-          onToggleFavorite={onToggleFavorite}
-          disabled={isRunning}
-          discoveryLanding={false}
-        />
-        </div>
-
-        <div className={`${styles.section} ${styles.sectionBlock}`}>
-        <span className={styles.label} style={{ marginBottom: '0.5rem' }}>Currency & Bet</span>
-        <div className={styles.row} style={{ flexWrap: 'wrap', marginBottom: '0.35rem' }}>
-          {preferredSite === 'eu' ? (
-            <select
-              value={sourceCurrencies.some((c) => c.value === sourceCurrency) ? sourceCurrency : (sourceCurrencies[0]?.value || 'sweeps')}
-              onChange={(e) => {
-                const v = e.target.value
-                setSourceCurrency(v)
-                setTargetCurrency(v)
+        {!isRunning && openable.length > 0 && (
+          <section className="kit-panel" aria-label={t('Boni öffnen', 'Open bonuses')}>
+            <div className="kit-head">
+              <h2>{t('Boni öffnen', 'Open bonuses')}<small>{t(`${wheelOpenedSlugs.size} von ${openable.length} gezogen`, `${wheelOpenedSlugs.size} of ${openable.length} drawn`)}</small></h2>
+              <button type="button" className="pult-btn is-quiet" onClick={() => void navigator.clipboard?.writeText(openable.map((slot) => slot.name || slot.slug).join('\n'))} title={t('Ein Name je Zeile, passend für WheelOfNames.com', 'One name per line, fits WheelOfNames.com')}>{t('Namen kopieren', 'Copy names')}</button>
+              <button type="button" className="pult-btn" disabled={!lastWheelWinner?.slug} onClick={() => void openBonusGamePopup(lastWheelWinner, 'manual')}>{lastWheelWinner?.name ? t(`${lastWheelWinner.name} öffnen`, `Open ${lastWheelWinner.name}`) : t('Spiel öffnen', 'Open game')}</button>
+            </div>
+            <SlotSlider
+              slots={openable}
+              openedSlugs={wheelOpenedSlugs}
+              onWinner={(slot) => {
+                if (!slot?.slug) return
+                setLastWheelWinner(slot)
+                setWheelOpenedSlugs((prev) => new Set([...prev, slot.slug]))
+                if (autoOpenGame) void openBonusGamePopup(slot, 'auto')
               }}
-              className={styles.select}
-              style={{ minWidth: 90, flex: 'none' }}
-              disabled={isRunning}
-              title="Currency (GC / SC)"
-            >
-              {goldOpts.map((c) => (
-                <option key={c.value} value={c.value}>{c.label}</option>
-              ))}
-            </select>
-          ) : (
-            <>
-              <select value={sourceCurrencies.some((c) => c.value === sourceCurrency) ? sourceCurrency : (sourceCurrencies[0]?.value || 'usdc')} onChange={(e) => setSourceCurrency(e.target.value)} className={styles.select} style={{ minWidth: 90, flex: 'none' }} disabled={isRunning}>
-                {sourceCryptoOpts.length > 0 && <optgroup label="Crypto">{sourceCryptoOpts.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</optgroup>}
-                {sourceFiatOpts.length > 0 && <optgroup label="Fiat">{sourceFiatOpts.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</optgroup>}
-              </select>
-              <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>→</span>
-              <select value={targetCurrencies.some((c) => c.value === targetCurrency) ? targetCurrency : (targetCurrencies[0]?.value || 'eur')} onChange={(e) => setTargetCurrency(e.target.value)} className={styles.select} style={{ minWidth: 90, flex: 'none' }} disabled={isRunning}>
-                {targetCryptoOpts.length > 0 && <optgroup label="Crypto">{targetCryptoOpts.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</optgroup>}
-                {targetFiatOpts.length > 0 && <optgroup label="Fiat">{targetFiatOpts.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</optgroup>}
-              </select>
-            </>
-          )}
-          <select value={betAmount} onChange={(e) => setBetAmount(Number(e.target.value))} className={styles.select} style={{ minWidth: 100, flex: 'none' }} disabled={isRunning}>
-            {huntBetLevels.map((v) => <option key={v} value={v}>{formatBetLabel(v, preferredSite === 'eu' ? sourceCurrency : targetCurrency)}</option>)}
-          </select>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', cursor: 'pointer' }}>
-            <input type="checkbox" checked={extraBet} onChange={(e) => setExtraBet(e.target.checked)} disabled={isRunning} />
-            Extra
-          </label>
-        </div>
-        </div>
-
-        <div className={`${styles.section} ${styles.sectionBlock}`}>
-          <span className={styles.label} style={{ marginBottom: '0.5rem' }}>Hunt settings</span>
-          <div className={styles.row} style={{ flexWrap: 'wrap', gap: '0.5rem 0.75rem' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem' }} title="0 = unlimited">
-              Max Spins
-              <input type="number" min={0} value={maxSpinsPerSlot || ''} onChange={(e) => setMaxSpinsPerSlot(Math.max(0, parseInt(e.target.value) || 0))} placeholder="0=∞" className={styles.select} style={{ width: 56 }} disabled={isRunning} />
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem' }} title="Stop after loss limit in selected currency">
-              Loss
-              <input type="number" min={0} value={maxLossLimit || ''} onChange={(e) => setMaxLossLimit(Math.max(0, parseInt(e.target.value) || 0))} placeholder="0" className={styles.select} style={{ width: 56 }} disabled={isRunning} />
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', cursor: 'pointer' }}>
-              <input type="checkbox" checked={stopOnMulti} onChange={(e) => setStopOnMulti(e.target.checked)} disabled={isRunning} />
-              Multi
-              <input type="number" min={2} value={stopOnMultiplier} onChange={(e) => setStopOnMultiplier(Math.max(2, parseInt(e.target.value) || 2))} className={styles.select} style={{ width: 48 }} disabled={isRunning || !stopOnMulti} />×
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem' }} title="Minimum scatter count to stop on bonus">
-              Scatter
-              <select value={minScatterForStop} onChange={(e) => setMinScatterForStop(Number(e.target.value))} className={styles.select} style={{ width: 90 }} disabled={isRunning}>
-                <option value={0}>Any</option>
-                <option value={3}>3+</option>
-                <option value={4}>4+</option>
-                <option value={5}>5</option>
-              </select>
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem' }}>
-              Refresh
-              <input type="number" min={0} value={sessionRefreshSpins || ''} onChange={(e) => setSessionRefreshSpins(Math.max(0, parseInt(e.target.value) || 0))} placeholder="0" className={styles.select} style={{ width: 52 }} disabled={isRunning} />
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', cursor: 'pointer' }} title="Gamble when bonus triggers">
-              <input type="checkbox" checked={gambleOption} onChange={(e) => setGambleOption(e.target.checked)} disabled={isRunning} />
-              Gamble
-            </label>
-            {gambleOption && selectedSlots.some((s) => supportsFsGamble({ slug: s.slug })) && (
-              <label
-                style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem' }}
-                title="Gamble the free spins up to this number (Power of Merlin up to 30, Power of Thor up to 22). Losing a gamble loses the whole bonus (the hunt continues): only about 1 in 5 bonuses makes it from 10 to 30, 1 in 3 from 10 to 22."
-              >
-                Gamble FS to
-                <select value={fsGambleTarget} onChange={(e) => setFsGambleTarget(Number(e.target.value))} className={styles.select} style={{ width: 64 }} disabled={isRunning}>
-                  {FS_GAMBLE_TARGETS.map((n) => <option key={n} value={n}>{n}</option>)}
-                </select>
-              </label>
+            />
+            <Check of={[autoOpenGame, setAutoOpenGame]} label={t('Gezogenen Slot gleich öffnen', 'Open the drawn slot right away')} />
+            {openings.length > 0 && (
+              <dl className="kit-facts">
+                <Fact label={t('Gewonnen', 'Won')}>{formatUsd(openingWonUsd)}</Fact>
+                <Fact label={t('Kosten der Jagd', 'Cost of the hunt')}>{formatUsd(huntCostUsd)}</Fact>
+                <Fact label={t('Ergebnis', 'Result')} tone={netTone(openingNetUsd)}>{formatNet(openingNetUsd)}</Fact>
+                <Fact label={t('Nötig je Bonus', 'Needed per bonus')}>{neededUsd > 0 ? `${formatUsd(neededUsd)}${stakeUsd > 0 ? `, ${formatMulti(neededUsd / stakeUsd)}` : ''}` : t('erreicht', 'reached')}</Fact>
+              </dl>
             )}
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', cursor: 'pointer' }} title="Run multiple slots in parallel">
-              <input type="checkbox" checked={parallelHuntEnabled} onChange={(e) => setParallelHuntEnabled(e.target.checked)} disabled={isRunning} />
-              Parallel
-              <input type="range" min={2} max={12} value={maxParallelSlots} onChange={(e) => setMaxParallelSlots(Math.max(2, parseInt(e.target.value) || 2))} style={{ width: 90 }} disabled={isRunning || !parallelHuntEnabled} />
-              <span style={{ minWidth: 16 }}>{maxParallelSlots}</span>
-              slots
-            </label>
-          </div>
-        </div>
+            {pendingOpenings.length > 0 && <p className="kit-note">{t('Auszahlung noch offen:', 'Payout pending:')} {pendingOpenings.map((entry) => entry.slotName || entry.slotSlug).join(', ')}</p>}
+          </section>
+        )}
 
-        <div className={styles.row} style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
-          {!isRunning ? (
-            <>
-              <button onClick={() => runHunt()} className={styles.btn} disabled={selectedSlugs.length === 0}>
-                Start bonus hunt ({selectedSlugs.length} slot{selectedSlugs.length !== 1 ? 's' : ''})
-              </button>
-              {skippedCount > 0 && Object.keys(huntState).length > 0 && (
-                <button onClick={handleRetrySkipped} className={styles.btnSecondary}>
-                  Retry ({skippedCount} remaining)
-                </button>
-              )}
-            </>
-          ) : (
-            <button onClick={stopHunt} className={`${styles.btn} ${styles.btnStop}`}>
-              Stop
-            </button>
-          )}
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <details style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              <summary style={{ cursor: 'pointer', listStyle: 'none', userSelect: 'none' }}>
-                Logs & debug ▾
-              </summary>
-              <div style={{ marginTop: '0.5rem', padding: '0.5rem', border: '1px solid var(--border-subtle)', borderRadius: 8, background: 'var(--bg-deep)', display: 'flex', flexWrap: 'wrap', gap: '0.5rem', maxWidth: 520 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={saveBonusLogs} onChange={(e) => handleToggleBonusLogs(e.target.checked)} disabled={isRunning} />
-                  Bonus log
-                </label>
-                <button type="button" onClick={() => exportBonusLogsAsFile()} className={styles.btnSecondary} disabled={isRunning}>Export</button>
-                <button type="button" onClick={() => { if (window.confirm('Delete bonus logs?')) clearBonusLogs() }} className={styles.btnSecondary} style={{ color: 'var(--error)' }} disabled={isRunning}>Delete</button>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer', width: '100%' }} title="Verbose console-style logs; toggling reloads the app">
-                  <input
-                    type="checkbox"
-                    checked={BONUS_HUNT_DEBUG}
-                    onChange={(e) => {
-                      try { window.localStorage.setItem('bonus_hunt_debug', e.target.checked ? '1' : '0') } catch (_) {}
-                      window.location.reload()
-                    }}
-                  />
-                  Debug logging (page reloads)
-                </label>
-              </div>
-            </details>
-            <TipMenu />
-          </div>
-        </div>
-
-        {error && <div className={styles.error}>{error}</div>}
+        <HuntSlotPicker
+          slots={slots}
+          selected={selectedSlugs}
+          onChange={setSelectedSlugs}
+          favorites={favorites}
+          hasBonus={hasBonusSlugs}
+          onToggleHasBonus={handleToggleHasBonus}
+          onClearHasBonus={handleUncheckAllBonus}
+          onSlotSetsChanged={onSlotSetsChanged}
+          disabled={isRunning}
+        />
       </div>
 
-      <div className="casino-card" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', minWidth: 0 }}>
-        <h3 className="casino-card-header" style={{ marginBottom: 0 }}>
-          <span className="casino-card-header-accent"></span>
-          Progress & Statistics
-        </h3>
-      {Object.keys(huntState).length === 0 && !isRunning && (
-        <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-          Start a bonus hunt to see progress, balance and spins here.
-        </p>
-      )}
-      {(currentBalance != null || isRunning) && (
-        <div style={{ marginTop: '1rem', marginBottom: '0.5rem' }}>
-          <span className={styles.label}>Balance</span>
-          <div className={styles.balanceBadge}>
-            {currentBalance != null
-              ? formatWithUsd(currentBalance, currencyCode || targetCurrency || sourceCurrency)
-              : '–'}
-          </div>
+      <aside className="kit-panel kit-side pult-settings" aria-label={t('Einstellungen der Jagd', 'Hunt settings')}>
+        <div className="kit-go">
+          {isRunning
+            ? <button type="button" className="pult-btn is-hot" onClick={stopHunt}>{t('Jagd stoppen', 'Stop hunt')}</button>
+            : <button type="button" className="pult-btn is-primary" onClick={() => runHunt()} disabled={toHunt === 0}>{toHunt === 1 ? t('Jagd auf 1 Slot starten', 'Hunt 1 slot') : t(`Jagd auf ${toHunt} Slots starten`, `Hunt ${toHunt} slots`)}</button>}
         </div>
-      )}
+        {remainingSlugs.length > 0 && remainingSlugs.length !== toHunt && <button type="button" className="pult-btn" onClick={() => runHunt(remainingSlugs)}>{t(`Nur die ${remainingSlugs.length} ohne Bonus weiterspielen`, `Continue the ${remainingSlugs.length} without a bonus`)}</button>}
+        {error && <p className="kit-alert" role="alert">{error}</p>}
+        {toHunt === 0 && !isRunning && <p>{selectedSlugs.length ? t('Alle gewählten Slots sind mit „hat Bonus“ markiert und werden übersprungen.', 'All selected slots are marked “has bonus” and will be skipped.') : t('Wähl links die Slots aus, die gespielt werden sollen.', 'Choose the slots to play on the left.')}</p>}
 
-      {Object.keys(huntState).length > 0 && (
-        <div className={styles.progressList}>
-          <div className={styles.statsTitle}>
-            Progress {doneCount}/{Object.keys(huntState).length}
-            {skippedCount > 0 && (
-              <span style={{ color: 'var(--text-muted)', fontWeight: 400, marginLeft: '0.5rem' }}>
-                    ({skippedCount} skipped/stopped)
-              </span>
-            )}
+        <section>
+          <h3>{t('Einsatz', 'Stake')}</h3>
+          <div className="pult-set-pair">
+            <CurrencyPick
+              of={[sourceCurrency, (code) => { setSourceCurrency(code); if (preferredSite === 'eu') setTargetCurrency(code) }]}
+              groups={currencyGroups.source}
+              label={t('Konto', 'Account')}
+              disabled={isRunning}
+            />
+            {preferredSite !== 'eu' && <CurrencyPick of={[targetCurrency, setTargetCurrency]} groups={currencyGroups.target} label={t('Im Spiel', 'In game')} disabled={isRunning} />}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.45rem' }}>
-            {progressRows.map(({ slot, state }) => {
-              const opened = wheelOpenedSlugs.has(slot.slug)
-              const hasBonusState =
-                hasBonusSlugs.has(slot.slug) ||
-                Number(state?.bonusWin || 0) > 0 ||
-                Number(state?.multiWin || 0) > 0 ||
-                (state?.status === 'done' && Number(state?.scatterCount || 0) >= 3)
-              const running = state?.status === 'spinning'
-              const failed =
-                state?.status === 'done' &&
-                !hasBonusState &&
-                (state?.skipped || state?.error || state?.balanceEmpty)
-              const done = (state?.status === 'done' && !failed) || hasBonusState
-              const marker = opened ? 'OPEN' : running ? 'RUN' : failed ? 'ERR' : done ? 'DONE' : 'WAIT'
-              const markerColor = opened
-                ? 'var(--accent)'
-                : running
-                  ? 'var(--accent)'
-                  : failed
-                    ? 'var(--error)'
-                    : done
-                      ? 'var(--success)'
-                      : 'var(--text-muted)'
-              return (
-                <div
-                  key={slot.slug}
-                  style={{
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 'var(--radius-md)',
-                    background: 'color-mix(in srgb, var(--bg-elevated) 90%, rgba(var(--accent-rgb), 0.1))',
-                    padding: '0.45rem 0.55rem',
-                    minWidth: 0,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.35rem', alignItems: 'center' }}>
-                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: markerColor }}>{marker}</span>
-                    <span style={{ color: 'var(--text-muted)', fontSize: '0.72rem' }}>{state?.spins || 0} Spins</span>
-                  </div>
-                  <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={slot.name}>
-                    {slot.name}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
+          <label className="pult-set-field">
+            <span>{t('Höchstens pro Spin', 'At most per spin')}</span>
+            <select value={wantedStake ?? ''} disabled={isRunning} onChange={(event) => setStake(event.target.value ? { minor: Number(event.target.value), currency: sessionTarget } : null)}>
+              <option value="">{t('Kleinster Einsatz jedes Slots', 'Lowest stake of each slot')}</option>
+              {stakeOptions.map((value) => <option key={value} value={value}>{formatBetLabel(value, sessionTarget)}</option>)}
+            </select>
+          </label>
+          <p>{t('Kennt ein Slot die Stufe nicht, nimmt er die nächstkleinere. Ist sein Mindesteinsatz höher, wird er übersprungen.', 'If a slot lacks this level it uses the next lower one. If its minimum is higher, it is skipped.')}</p>
+          <Check of={[extraBet, setExtraBet]} label={t('Extra-Einsatz', 'Extra bet')} disabled={isRunning} title={t('Kostet je nach Slot das 1,5- bis 15-Fache des Einsatzes. Slots ohne dieses Angebot spielen normal.', 'Costs 1.5 to 15 times the stake, depending on the slot. Slots without it play normally.')} />
+          <Row label={t('Verlustgrenze je Slot', 'Loss limit per slot')} unit="$"><Num of={[maxLossUsd, setMaxLossUsd]} decimals placeholder={t('aus', 'off')} label={t('Verlustgrenze je Slot in Dollar', 'Loss limit per slot in dollars')} disabled={isRunning} /></Row>
+        </section>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.6rem', gap: '0.5rem' }}>
-            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-              Bonus opened: <strong style={{ color: 'var(--accent)' }}>{openedBonusCount}</strong> / {sliderBonusSlots.length || 0}
-            </span>
-            <button type="button" className={styles.btnSecondary} onClick={() => setShowDetailedProgress((v) => !v)}>
-              {showDetailedProgress ? 'Hide details' : 'Show details'}
-            </button>
-          </div>
-
-          {showDetailedProgress && progressRows.map(({ slot, state }, i, arr) => (
-            <div
-              key={`${slot.slug}_detail`}
-              className={`${styles.progressItem} ${i === arr.length - 1 ? styles.progressItemLast : ''}`.trim()}
-            >
-              <span>
-                {wheelOpenedSlugs.has(slot.slug) ? (
-                  <span className={styles.progressOpened}>🎁 OPEN</span>
-                ) : hasBonusSlugs.has(slot.slug) ? (
-                  <span className={styles.progressCheck}>✓</span>
-                ) : state?.status === 'done' && !state?.skipped && !state?.error && !state?.balanceEmpty ? (
-                  <span className={styles.progressCheck}>✓</span>
-                ) : state?.status === 'done' && (state?.skipped || state?.error || state?.balanceEmpty) ? (
-                  <span className={styles.progressCross}>✗</span>
-                ) : state?.status === 'spinning' ? (
-                  <span className={styles.progressSpinning}>⟳</span>
-                ) : (
-                  <span className={styles.progressWait}>○</span>
-                )}
-              </span>
-              <span style={{ flex: 1 }}>
-                {slot.name}
-                {state?.spins != null && state.spins > 0 && (
-                  <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginLeft: '0.5rem' }}>
-                    ({state.spins} Spins{state.scatterCount != null ? `, ${state.scatterCount} Scatter` : ''}{(slotWageredByHistory[slot.slug] || state.totalWagered) ? `, ${format(slotWageredByHistory[slot.slug] || state.totalWagered)}` : ''})
-                  </span>
-                )}
-              </span>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0, cursor: isRunning ? 'default' : 'pointer', fontSize: '0.8rem', color: 'var(--text-muted)' }} title="Skip this slot in the next hunt (prevents session timeouts)">
-                <input
-                  type="checkbox"
-                  checked={hasBonusSlugs.has(slot.slug)}
-                  onChange={() => handleToggleHasBonus(slot.slug)}
-                  disabled={isRunning}
-                />
-                has bonus
-              </label>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {(openedBonusCount > 0 || openingEntries.length > 0) && (
-        <div className={styles.statsCard} style={{ marginTop: '0.2rem' }}>
-          <div className={styles.statsTitle} style={{ marginBottom: '0.55rem' }}>Bonus Opening Live Stats</div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(140px, 1fr))', gap: '0.4rem 0.75rem', fontSize: '0.84rem' }}>
-            <span>Current total win</span>
-            <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--success)' }}>${openingTotalWinUsd.toFixed(2)}</span>
-            <span>Profit / Loss</span>
-            <span style={{ fontFamily: 'monospace', fontWeight: 700, color: openingProfitUsd >= 0 ? 'var(--success)' : 'var(--error)' }}>
-              {openingProfitUsd >= 0 ? '+' : ''}${openingProfitUsd.toFixed(2)} ({openingProfitPct >= 0 ? '+' : ''}{openingProfitPct.toFixed(1)}%)
-            </span>
-            <span>Break-even missing</span>
-            <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>
-              ${remainingForBreakEvenUsd.toFixed(2)}
-            </span>
-            <span>Need avg per bonus</span>
-            <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>
-              {remainingBonusCount > 0 ? `${avgNeedMultiPerBonus.toFixed(1)}x / $${avgNeedPerBonusUsd.toFixed(2)}` : 'Reached'}
-            </span>
-          </div>
-
-          {openingInProgressEntries.length > 0 && (
-            <div style={{ marginTop: '0.65rem', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-              Waiting for payout confirmation: {openingInProgressEntries.map((entry) => entry.slotName || entry.slotSlug).join(', ')}
-            </div>
+        <details>
+          <summary>{t('Weitere Regeln', 'More rules')}{moreRules > 0 && <span>{t(`${moreRules} aktiv`, `${moreRules} active`)}</span>}</summary>
+          <Row label={t('Höchstens je Slot', 'At most per slot')} unit="Spins"><Num of={[maxSpinsPerSlot, setMaxSpinsPerSlot]} placeholder="∞" label={t('Höchste Zahl Spins je Slot', 'Maximum spins per slot')} disabled={isRunning} /></Row>
+          <Row label={t('Bonus zählt', 'Bonus counts')}>
+            <select aria-label={t('Ab wie vielen Scattern der Bonus zählt', 'From how many scatters the bonus counts')} value={minScatterForStop} disabled={isRunning} onChange={(event) => setMinScatterForStop(Number(event.target.value))}>
+              <option value={0}>{t('jeder', 'any')}</option>
+              <option value={3}>{t('ab 3 Scatter', '3+ scatters')}</option>
+              <option value={4}>{t('ab 4 Scatter', '4+ scatters')}</option>
+              <option value={5}>{t('ab 5 Scatter', '5 scatters')}</option>
+            </select>
+          </Row>
+          <Check of={[stopOnMulti, setStopOnMulti]} label={t('Auch fertig ab', 'Also done from')} disabled={isRunning}><Num of={[stopOnMultiplier, setStopOnMultiplier]} min={2} label={t('Multiplikator', 'Multiplier')} disabled={isRunning || !stopOnMulti} /><small>×</small></Check>
+          <Check of={[parallelHuntEnabled, setParallelHuntEnabled]} label={t('Gleichzeitig spielen', 'Play at the same time')} disabled={isRunning}><Num of={[maxParallelSlots, setMaxParallelSlots]} min={2} max={12} label={t('Slots gleichzeitig', 'Slots at the same time')} disabled={isRunning || !parallelHuntEnabled} /><small>Slots</small></Check>
+          <Check of={[gambleOption, setGambleOption]} label={t('Bonus riskieren (Gamble)', 'Gamble the bonus')} disabled={isRunning} title={t('Nur bei Slots, die ein Risiko-Spiel vor dem Bonus anbieten', 'Only for slots that offer a gamble before the bonus')} />
+          {gambleOption && selectedSlots.some((slot) => supportsFsGamble({ slug: slot.slug })) && (
+            <Row label={t('Freispiele hochspielen bis', 'Gamble free spins up to')} title={t('Ein verlorener Versuch kostet den ganzen Bonus, die Jagd geht weiter. Etwa 1 von 5 kommt von 10 auf 30 (Power of Merlin), 1 von 3 von 10 auf 22 (Power of Thor).', 'A lost gamble costs the whole bonus, the hunt continues. About 1 in 5 makes it from 10 to 30 (Power of Merlin), 1 in 3 from 10 to 22 (Power of Thor).')}>
+              <select aria-label={t('Freispiele hochspielen bis', 'Gamble free spins up to')} value={fsGambleTarget} disabled={isRunning} onChange={(event) => setFsGambleTarget(Number(event.target.value))}>
+                {FS_GAMBLE_TARGETS.map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </Row>
           )}
+          <Row label={t('Neu verbinden nach', 'Reconnect after')} unit="Spins"><Num of={[sessionRefreshSpins, setSessionRefreshSpins]} placeholder={t('nie', 'never')} label={t('Neu verbinden nach Spins', 'Reconnect after spins')} disabled={isRunning} /></Row>
+        </details>
 
-          {resolvedOpeningEntries.length > 0 && (
-            <div style={{ marginTop: '0.75rem', borderTop: '1px solid var(--border)', paddingTop: '0.55rem' }}>
-              <div className={styles.statsTitle} style={{ marginBottom: '0.4rem' }}>Bonus Opening Logger</div>
-              <div style={{ display: 'grid', gap: '0.3rem' }}>
-                {[...resolvedOpeningEntries].slice().reverse().map((entry) => (
-                  <div key={`openlog_${entry.slotSlug}`} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.6rem', fontSize: '0.8rem' }}>
-                    <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entry.slotName || entry.slotSlug}</span>
-                    <span style={{ fontFamily: 'monospace', color: 'var(--text)' }}>
-                      {Number(entry.multiplier || 0).toFixed(1)}x ${toUsd(entry.payoutMinor || 0, statsCurrency).toFixed(2)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {allOpenedAndResolved && (
-            <div style={{ marginTop: '0.85rem', padding: '0.7rem 0.8rem', borderRadius: 'var(--radius-md)', border: `1px solid ${openingProfitUsd >= 0 ? 'var(--success)' : 'var(--error)'}`, background: openingProfitUsd >= 0 ? 'rgba(0,255,136,0.08)' : 'rgba(255,51,102,0.08)' }}>
-              <div style={{ fontSize: '0.9rem', fontWeight: 700, color: openingProfitUsd >= 0 ? 'var(--success)' : 'var(--error)' }}>
-                {openingProfitUsd >= 0 ? 'Profit' : 'Loss'}: {openingProfitUsd >= 0 ? '+' : ''}${openingProfitUsd.toFixed(2)} ({openingProfitPct >= 0 ? '+' : ''}{openingProfitPct.toFixed(1)}%)
-              </div>
-              {remainingForBreakEvenUsd > 0 && (
-                <div style={{ marginTop: '0.3rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                  Still need avg {avgNeedMultiPerBonus.toFixed(1)}x / ${avgNeedPerBonusUsd.toFixed(2)} per remaining bonus to break even.
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {totalSpins > 0 && (() => {
-        const slotStatsMap = {}
-        for (const b of betHistory) {
-          const key = b.slotSlug || b.slotName
-          if (!key) continue
-          if (!slotStatsMap[key]) {
-            slotStatsMap[key] = { slotName: b.slotName, spins: 0, wagered: 0, won: 0, maxMulti: 0 }
-          }
-          const st = slotStatsMap[key]
-          st.spins += 1
-          st.wagered += b.betAmount ?? 0
-          const displayWin = getDisplayWin(b)
-          st.won += displayWin
-          const multi = b.betAmount > 0 ? displayWin / b.betAmount : 0
-          if (multi > st.maxMulti) st.maxMulti = multi
-        }
-        const slotStats = Object.entries(slotStatsMap).map(([k, v]) => ({ key: k, ...v, net: v.won - v.wagered }))
-        const sortedByNetDesc = [...slotStats].sort((a, b) => Number(b.net || 0) - Number(a.net || 0))
-        const topWinners = sortedByNetDesc.slice(0, 3)
-        const topLosers = [...sortedByNetDesc].reverse().slice(0, 3)
-        const bestHit = [...slotStats].sort((a, b) => Number(b.maxMulti || 0) - Number(a.maxMulti || 0))[0] || null
-        const totalWon = Number(statsSnapshot.totalWon || 0)
-        const totalWageredUsdCents = Number(statsSnapshot.totalWagered || 0)
-        const totalNetFromSpins = totalWon - totalWageredUsdCents
-        let totalNet = totalNetFromSpins
-        // Balance-Delta separat nur als Zusatzhinweis (kann abweichen bei gestoppten Bonus-Runden).
-        let balanceNet = null
-        const firstWithBalance = betHistory.find((b) => b.balance != null)
-        const lastWithBalance = betHistory.length > 0 ? betHistory[betHistory.length - 1] : null
-        if (firstWithBalance && lastWithBalance?.balance != null) {
-          const startBalance = firstWithBalance.balance + (firstWithBalance.betAmount ?? 0) - (getDisplayWin(firstWithBalance) ?? 0)
-          balanceNet = lastWithBalance.balance - startBalance
-        }
-        const netDeltaVsBalance = balanceNet == null ? 0 : Math.abs(Number(balanceNet) - Number(totalNetFromSpins))
-        const hasNetDeltaVsBalance = balanceNet != null && netDeltaVsBalance > 1
-        const roiPct = totalWageredUsdCents > 0 ? ((totalNet / totalWageredUsdCents) * 100).toFixed(1) : null
-        const bonusesFound = Array.from(hasBonusSlugs || []).length
-        const spinsPerBonus = bonusesFound > 0 ? (totalSpins / bonusesFound) : null
-        const wagerPerBonus = bonusesFound > 0 ? (totalWageredUsdCents / bonusesFound) : null
-        const scatterDist = { 3: 0, 4: 0, 5: 0 }
-        for (const b of betHistory) {
-          if (b.isBonus && b.scatterCount >= 3 && b.scatterCount <= 5) {
-            scatterDist[b.scatterCount] += 1
-          }
-        }
-        const hasScatterData = scatterDist[3] + scatterDist[4] + scatterDist[5] > 0
-        return (
-          <div className={styles.statsCard}>
-            {huntComplete && (
-              <div style={{
-                padding: '0.75rem',
-                marginBottom: '1rem',
-                background: 'var(--accent-glow)',
-                border: '1px solid var(--accent)',
-                borderRadius: 'var(--radius-md)',
-                textAlign: 'center',
-              }}>
-                <div style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--accent)', marginBottom: '0.5rem' }}>
-                  Bonus hunt complete
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'center', gap: '1.5rem', flexWrap: 'wrap', fontSize: '0.9rem' }}>
-                  <span>
-                    Net: <strong style={{ color: totalNet >= 0 ? 'var(--success)' : 'var(--error)' }}>
-                      {totalNet >= 0 ? '+' : ''}{fmtUsdCents(totalNet)}
-                    </strong>
-                  </span>
-                  {roiPct != null && (
-                    <span>
-                      ROI: <strong style={{ color: parseFloat(roiPct) >= 0 ? 'var(--success)' : 'var(--error)' }}>
-                        {parseFloat(roiPct) >= 0 ? '+' : ''}{roiPct}%
-                      </strong>
-                    </span>
-                  )}
-                </div>
-                <div style={{ marginTop: '0.7rem', borderTop: '1px solid var(--border)', paddingTop: '0.6rem', textAlign: 'left' }}>
-                  <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '0.45rem' }}>Run review</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.55rem 1rem', fontSize: '0.82rem' }}>
-                    <div>
-                      <div style={{ color: 'var(--text-muted)' }}>Best hit</div>
-                      <div style={{ fontWeight: 700, color: 'var(--accent)' }}>
-                        {bestHit ? `${bestHit.slotName} ${Number(bestHit.maxMulti || 0).toFixed(1)}x` : '—'}
-                      </div>
-                    </div>
-                    <div>
-                      <div style={{ color: 'var(--text-muted)' }}>Efficiency</div>
-                      <div style={{ fontFamily: 'monospace' }}>
-                        {spinsPerBonus != null ? `${spinsPerBonus.toFixed(1)} spins/bonus` : '—'}
-                        {wagerPerBonus != null ? `, ${fmtUsdCents(Math.round(wagerPerBonus))}/bonus` : ''}
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem', marginTop: '0.65rem' }}>
-                    <div>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--success)', marginBottom: '0.25rem' }}>Top Winners</div>
-                      {topWinners.length === 0 ? (
-                        <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>No winner data.</div>
-                      ) : topWinners.map((st) => (
-                        <div key={`winner_${st.key}`} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
-                          <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{st.slotName}</span>
-                          <strong style={{ color: 'var(--success)' }}>{st.net >= 0 ? '+' : ''}{format(st.net)}</strong>
-                        </div>
-                      ))}
-                    </div>
-                    <div>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--error)', marginBottom: '0.25rem' }}>Top Losers</div>
-                      {topLosers.length === 0 ? (
-                        <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>No loser data.</div>
-                      ) : topLosers.map((st) => (
-                        <div key={`loser_${st.key}`} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
-                          <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{st.slotName}</span>
-                          <strong style={{ color: 'var(--error)' }}>{st.net >= 0 ? '+' : ''}{format(st.net)}</strong>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-            <div className={styles.statsTitle}>Bonus Hunt Statistics</div>
-          {(statsCurrencyRateMissing || fxMissingCount > 0) && (
-            <div style={{ marginBottom: '0.65rem', fontSize: '0.75rem', color: 'var(--warning, #f59e0b)' }}>
-              FX Hinweis: {statsCurrencyRateMissing ? `fehlender Rate fuer ${String(statsCurrency).toUpperCase()}` : `${fxMissingCount} Eintrag(e) ohne FX-Rate`}
-            </div>
-          )}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.5rem', fontSize: '0.95rem', marginBottom: slotStats.length > 1 ? '1rem' : 0 }}>
-              <span>Total spins</span>
-              <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{totalSpins}</span>
-              <span>Total wagered</span>
-              <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{fmtUsdCents(totalWageredUsdCents)}</span>
-              <span>Total win</span>
-              <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--success)' }}>{fmtUsdCents(totalWon)}</span>
-              <span>Net</span>
-              <span style={{ fontFamily: 'monospace', fontWeight: 600, color: totalNet >= 0 ? 'var(--success)' : 'var(--error)' }}>
-                {totalNet >= 0 ? '+' : ''}{fmtUsdCents(totalNet)}
-              </span>
-              {hasNetDeltaVsBalance && (
-                <>
-                  <span title="Aus Balance Start→Ende (kann bei gestoppten Bonus-Runden abweichen)">Net (Balance)</span>
-                  <span
-                    title="Aus Balance Start→Ende (kann bei gestoppten Bonus-Runden abweichen)"
-                    style={{
-                      fontFamily: 'monospace',
-                      fontWeight: 600,
-                      color: Number(balanceNet) >= 0 ? 'var(--success)' : 'var(--error)',
-                    }}
-                  >
-                    {Number(balanceNet) >= 0 ? '+' : ''}{format(Number(balanceNet))}
-                  </span>
-                </>
-              )}
-              {roiPct != null && (
-                <>
-                  <span>ROI</span>
-                  <span style={{ fontFamily: 'monospace', fontWeight: 600, color: parseFloat(roiPct) >= 0 ? 'var(--success)' : 'var(--error)' }}>
-                    {parseFloat(roiPct) >= 0 ? '+' : ''}{roiPct}%
-                  </span>
-                </>
-              )}
-              {hasScatterData && (
-                <>
-                  <span>Scatter 3/4/5</span>
-                  <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>
-                    {scatterDist[3]} / {scatterDist[4]} / {scatterDist[5]}
-                  </span>
-                </>
-              )}
-            </div>
-            {slotStats.length > 1 && (
-              <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid var(--border)' }}>
-                <div className={styles.statsTitle} style={{ marginBottom: '0.5rem', display: 'grid', gridTemplateColumns: '1fr auto auto auto auto', gap: '0.5rem 1rem', paddingRight: '0.5rem' }}>
-                  <span>Slot</span>
-                  <span>Spins</span>
-                  <span>Max ×</span>
-                  <span>Wagered</span>
-                  <span>Net</span>
-                </div>
-                {slotStats.map((st) => (
-                  <div
-                    key={st.key}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: '1fr auto auto auto auto',
-                      gap: '0.5rem 1rem',
-                      fontSize: '0.85rem',
-                      padding: '0.35rem 0',
-                      borderBottom: '1px solid var(--border)',
-                      alignItems: 'center',
-                    }}
-                  >
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={st.slotName}>
-                      {st.slotName}
-                    </span>
-                    <span>{st.spins}</span>
-                    <span style={{ color: 'var(--accent)', fontWeight: 600 }}>
-                      {st.maxMulti > 0 ? `${st.maxMulti.toFixed(1)}×` : '–'}
-                    </span>
-                    <span>{format(st.wagered)}</span>
-                    <span style={{ color: st.net >= 0 ? 'var(--success)' : 'var(--error)', fontWeight: 600 }}>
-                      {st.net >= 0 ? '+' : ''}{format(st.net)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )
-      })()}
-
-      {betHistory.length > 0 && (() => {
-        const chartColors = ['#d12b3a', '#f97316', '#fb7185', '#fbbf24', '#a78bfa', '#ef4444']
-        const slotKeys = [...new Set(betHistory.map((b) => b.slotSlug || b.slotName).filter(Boolean))]
-        const slotNames = {}
-        betHistory.forEach((b) => {
-          const k = b.slotSlug || b.slotName
-          if (k) slotNames[k] = b.slotName
-        })
-
-        if (slotKeys.length === 0) return null
-
-        const padL = 34
-        const padR = 8
-        const padT = 8
-        const padB = 16
-        const w = 268
-        const h = 82
-        const chartW = w - padL - padR
-        const chartH = h - padT - padB
-
-        const toChartY = (val, minV, range) => padT + chartH - ((val - minV) / range) * chartH
-        const toChartX = (i, divisor) => padL + (i / divisor) * chartW
-
-        if (slotKeys.length === 1) {
-          const balances = betHistory.map((b) => b.balance).filter((v) => v != null)
-          if (balances.length === 0) return null
-          const inUsd = balances.map((v) => toUsd(v, statsCurrency))
-          const minB = Math.min(...inUsd)
-          const maxB = Math.max(...inUsd)
-          const range = maxB - minB || 0.01
-          const divisor = balances.length > 1 ? balances.length - 1 : 1
-          const pts = balances.map((v, i) => [toChartX(i, divisor), toChartY(toUsd(v, statsCurrency), minB, range)])
-          const smoothLinePath = smoothPathFromPoints(pts)
-          const latestPoint = pts[pts.length - 1]
-          const areaPath = pts.length >= 2
-            ? `M ${pts[0][0]},${pts[0][1]} L ${pts.slice(1).map(([x, y]) => `${x},${y}`).join(' ')} L ${pts[pts.length - 1][0]},${h - padB} L ${pts[0][0]},${h - padB} Z`
-            : ''
-          return (
-            <div className={styles.chart}>
-              <div className={styles.statsTitle} style={{ marginBottom: '0.75rem', color: 'rgba(255,255,255,0.9)' }}>Balance ($) · {slotNames[slotKeys[0]] || slotKeys[0]}</div>
-              <svg width="100%" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="xMidYMid meet" style={{ display: 'block', minHeight: 82 }}>
-                <defs>
-                  <linearGradient id="bh-balance-fill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.25" />
-                    <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
-                  </linearGradient>
-                </defs>
-                {[0, 0.25, 0.5, 0.75, 1].map((t) => {
-                  const y = padT + chartH * (1 - t)
-                  const val = minB + t * (maxB - minB)
-                  return <g key={t}><line x1={padL} x2={w - padR} y1={y} y2={y} className={styles.chartGrid} /><text x={padL - 6} y={y + 4} fontSize="10" fill="rgba(255,255,255,0.6)" textAnchor="end" fontFamily="system-ui">${val.toFixed(2)}</text></g>
-                })}
-                {areaPath && <path d={areaPath} fill="url(#bh-balance-fill)" />}
-                {smoothLinePath && <path d={smoothLinePath} fill="none" stroke="rgba(var(--accent-rgb), 0.22)" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />}
-                {smoothLinePath && <path d={smoothLinePath} fill="none" stroke="var(--accent)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />}
-                {latestPoint && (
-                  <g>
-                    <circle cx={latestPoint[0]} cy={latestPoint[1]} r="4.5" fill="rgba(var(--accent-rgb), 0.2)" />
-                    <circle cx={latestPoint[0]} cy={latestPoint[1]} r="2.1" fill="var(--accent)" stroke="rgba(0,0,0,0.35)" strokeWidth="0.8" />
-                  </g>
-                )}
-              </svg>
-            </div>
-          )
-        }
-
-        const cumBySlot = {}
-        slotKeys.forEach((k) => { cumBySlot[k] = [] })
-        let cum = {}
-        slotKeys.forEach((k) => { cum[k] = 0 })
-        let globalIdx = 0
-        for (const b of betHistory) {
-          const key = b.slotSlug || b.slotName
-          if (!key || !cumBySlot[key]) continue
-          const net = getDisplayWin(b) - (b.betAmount ?? 0)
-          cum[key] += net
-          cumBySlot[key].push({ x: globalIdx, y: cum[key] })
-          globalIdx += 1
-        }
-        const allY = Object.values(cumBySlot).flatMap((pts) => pts.map((p) => p.y))
-        const inUsdY = allY.map((y) => toUsd(y, statsCurrency))
-        const minV = inUsdY.length ? Math.min(0, ...inUsdY) : 0
-        const maxV = inUsdY.length ? Math.max(0, ...inUsdY) : 0.01
-        const range = maxV - minV || 0.01
-        const divisor = globalIdx > 1 ? globalIdx - 1 : 1
-        const zeroY = toChartY(0, minV, range)
-
-        const showZero = minV < 0 && maxV > 0
-        const yTicks = [0, 0.25, 0.5, 0.75, 1]
-        return (
-          <div className={`${styles.chart} ${styles.chartMultiSlot}`}>
-            <div className={styles.statsTitle} style={{ marginBottom: '0.75rem', color: 'rgba(255,255,255,0.9)', fontWeight: 600 }}>Cumulative net per slot ($)</div>
-            <svg width="100%" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="xMidYMid meet" style={{ display: 'block', minHeight: 82 }}>
-              {yTicks.map((t) => {
-                const y = padT + chartH * (1 - t)
-                const val = minV + t * range
-                return <g key={t}><line x1={padL} x2={w - padR} y1={y} y2={y} className={styles.chartGrid} /><text x={padL - 6} y={y + 4} fontSize="10" fill="rgba(255,255,255,0.6)" textAnchor="end" fontFamily="system-ui">${val.toFixed(2)}</text></g>
-              })}
-              {showZero && <line x1={padL} x2={w - padR} y1={zeroY} y2={zeroY} className={styles.chartZeroLine} />}
-              {slotKeys.map((key, idx) => {
-                const pts = cumBySlot[key]
-                if (!pts.length) return null
-                const color = chartColors[idx % chartColors.length]
-                const points = pts.map((p) => {
-                  const yUsd = toUsd(p.y, statsCurrency)
-                  const x = toChartX(p.x, divisor)
-                  const y = toChartY(yUsd, minV, range)
-                  return [x, y]
-                })
-                const smoothLinePath = smoothPathFromPoints(points)
-                const latestPoint = points[points.length - 1]
-                return (
-                  <g key={key}>
-                    {smoothLinePath && (
-                      <path
-                        d={smoothLinePath}
-                        fill="none"
-                        stroke={`${color}55`}
-                        strokeWidth="4.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    )}
-                    {smoothLinePath && (
-                      <path
-                        d={smoothLinePath}
-                        fill="none"
-                        stroke={color}
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    )}
-                    {latestPoint && (
-                      <>
-                        <circle cx={latestPoint[0]} cy={latestPoint[1]} r="4.2" fill={`${color}2f`} />
-                        <circle cx={latestPoint[0]} cy={latestPoint[1]} r="1.9" fill={color} stroke="rgba(0,0,0,0.3)" strokeWidth="0.8" />
-                      </>
-                    )}
-                  </g>
-                )
-              })}
-            </svg>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem', marginTop: '1rem' }}>
-              {slotKeys.map((key, idx) => (
-                <span key={key} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', padding: '0.3rem 0.6rem', borderRadius: 8, background: 'rgba(255,255,255,0.06)', color: 'rgba(255,255,255,0.9)' }}>
-                  <span style={{ width: 12, height: 12, borderRadius: '50%', background: chartColors[idx % chartColors.length], boxShadow: `0 0 8px ${chartColors[idx % chartColors.length]}80` }} />
-                  {slotNames[key] || key}
-                </span>
-              ))}
-            </div>
-          </div>
-        )
-      })()}
-
-      {betHistory.length > 0 && (
-        <details style={{ marginTop: '1rem' }}>
-          <summary style={{ cursor: 'pointer', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-            Spins ({betHistory.length})
-          </summary>
-          <div className={styles.chart}>
-            <div className={styles.betRow} style={{ color: 'var(--text-muted)', fontSize: '0.7rem', borderBottom: '1px solid var(--border)' }}>
-              <span>Slot</span>
-              <span>Wagered</span>
-              <span>Win</span>
-              <span>Net</span>
-              <span>×</span>
-            </div>
-            <div className={styles.betList}>
-              {[...betHistory].reverse().slice(0, 30).filter((b) => (b.betAmount ?? 0) !== 0 || (b.winAmount ?? 0) !== 0).map((b) => {
-                const displayWin = getDisplayWin(b)
-                const net = displayWin - b.betAmount
-                const mult = b.betAmount > 0 ? (displayWin / b.betAmount).toFixed(1) : '0'
-                return (
-                  <div
-                    key={b.id}
-                    className={styles.betRow} style={b.isBonus ? { background: 'rgba(255, 193, 7, 0.06)' } : undefined}
-                  >
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={b.slotName}>
-                      {b.slotName}
-                    </span>
-                    <span>{format(b.betAmount)}</span>
-                    <span style={{ color: displayWin > 0 ? 'var(--success)' : undefined }}>
-                      {b.isBonus ? 'Bonus' : format(displayWin)}
-                    </span>
-                    <span style={{ color: net >= 0 ? 'var(--success)' : 'var(--error)' }}>
-                      {b.isBonus ? '–' : `${net >= 0 ? '+' : ''}${format(net)}`}
-                    </span>
-                    <span style={{ color: displayWin > 0 ? 'var(--success)' : undefined }}>{b.isBonus ? '–' : `${mult}×`}</span>
-                  </div>
-                )
-              })}
-            </div>
+        <details>
+          <summary>{t('Protokoll', 'Log')}</summary>
+          <Check of={[saveBonusLogs, handleToggleBonusLogs]} label={t('Gefundene Boni mitschreiben', 'Record found bonuses')} disabled={isRunning} />
+          <div className="pult-set-actions">
+            <button type="button" className="pult-btn" onClick={() => exportBonusLogsAsFile()} disabled={isRunning}>{t('Als Datei speichern', 'Save as file')}</button>
+            <button type="button" className="pult-btn is-quiet" onClick={() => { if (window.confirm(t('Protokoll der Boni löschen?', 'Delete the bonus log?'))) clearBonusLogs() }} disabled={isRunning}>{t('Löschen', 'Delete')}</button>
           </div>
         </details>
-      )}
-      </div>
-      </div>
+      </aside>
     </div>
   )
 }

@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { useUserStore } from '../../../../store/userStore'
 import { useStakeSiteStore } from '../../../../store/stakeSiteStore'
+import { hasStakeRate, missingRateMessage } from '../../../../utils/stakeRate'
+import { useRunControl } from '../../../../engine/runControls'
 import { fetchCurrencyRates } from '../../api/stakeChallenges'
 import { getProvider } from '../../api/providers'
 import { parseBetResponse } from '../../utils/parseBetResponse'
@@ -18,10 +20,15 @@ import {
   type AutorunRule,
 } from './autorunTypes'
 import { loadAutorunConfigFromStorage, saveAutorunConfigToStorage } from './autorunPersistence'
-import { EU_CURRENCIES, isEuGoldCoinCode } from '../../constants/currencies'
+import { ALL_CURRENCIES, buildSelectableCurrencyOptions, groupSelectableCurrencyOptions, isEuGoldCoinCode } from '../../constants/currencies'
+import { Check, CurrencyPick, Fact, Num, Row } from '../../../Pult/kit'
+import { formatCount, formatMulti, formatNet, formatUsd, netTone } from '../../../Pult/pultFormat'
+import { getT, useT } from '../../../../i18n/useT'
+import { RuleSlotField } from './RuleSlotField'
 
-const MAX_LOG_LINES = 20
+const MAX_LOG_LINES = 40
 const SPIN_GAP_MS = 180
+const MAX_SPIN_ERRORS = 20
 
 type ParsedBet = {
   success: boolean
@@ -59,8 +66,8 @@ export interface AutorunTabProps {
 }
 
 export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHubStatsChange }: AutorunTabProps) {
-  const balances = useUserStore((s) => s.balances)
-  const selectedCurrency = useUserStore((s) => s.selectedCurrency)
+  const t = useT()
+  const availableCurrencies = useUserStore((s) => s.availableCurrencies)
   const preferredSite = useStakeSiteStore((s) => s.preferredSite)
   const isEuGoldCoins = preferredSite === 'eu'
 
@@ -68,15 +75,9 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
   const [isRunning, setIsRunning] = useState(false)
   const [logs, setLogs] = useState<string[]>([])
   const [liveBalanceUsd, setLiveBalanceUsd] = useState<number | null>(null)
-  const [activeRuleLabel, setActiveRuleLabel] = useState('—')
-  const [activeSlotLabel, setActiveSlotLabel] = useState('—')
-  const [activeBetLabel, setActiveBetLabel] = useState('—')
-  const [spinsToday, setSpinsToday] = useState(0)
+  const [activeRule, setActiveRule] = useState<{ id: string; betUsd: number } | null>(null)
   const [sessionSpinCount, setSessionSpinCount] = useState(0)
   const [nowTick, setNowTick] = useState(() => Date.now())
-  const [slotFilter, setSlotFilter] = useState('')
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [dragId, setDragId] = useState<string | null>(null)
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null)
   const [sessionWageredUsd, setSessionWageredUsd] = useState(0)
   const [sessionPayoutUsd, setSessionPayoutUsd] = useState(0)
@@ -95,13 +96,10 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
   const ruleSpinCountsRef = useRef<Record<string, number>>({})
   const losingStreakRef = useRef(0)
   const startTimeRef = useRef<number | null>(null)
-  const spinsDayKeyRef = useRef<string>('')
   const ratesRef = useRef<Record<string, number> | null>(null)
   const spinContextRef = useRef<SpinContext | null>(null)
   const lastRuleScanAtRef = useRef(0)
   const sessionKpiRef = useRef({ wagered: 0, payout: 0, profit: 0, bestMulti: 0 })
-  const kpiWorkerRef = useRef<Worker | null>(null)
-  const kpiWorkerReqIdRef = useRef(0)
 
   useEffect(() => {
     accessTokenRef.current = accessToken
@@ -145,40 +143,8 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
     setSessionBestMulti(sessionKpiRef.current.bestMulti)
   }, [])
 
-  const postKpiWorker = useCallback((message: Record<string, unknown>) => {
-    const worker = kpiWorkerRef.current
-    if (!worker) return
-    kpiWorkerReqIdRef.current += 1
-    worker.postMessage({ reqId: kpiWorkerReqIdRef.current, ...message })
-  }, [])
-
-  useEffect(() => {
-    if (typeof Worker === 'undefined') return
-    try {
-      const worker = new Worker(new URL('../../workers/autorunKpi.worker.js', import.meta.url), { type: 'module' })
-      worker.onmessage = (ev) => {
-        const payload = ev?.data || {}
-        if (!payload?.ok || !payload?.totals) return
-        applySessionTotals(payload.totals as { wagered: number; payout: number; profit: number; bestMulti: number })
-      }
-      kpiWorkerRef.current = worker
-      postKpiWorker({ type: 'reset' })
-    } catch {
-      kpiWorkerRef.current = null
-    }
-    return () => {
-      if (!kpiWorkerRef.current) return
-      try {
-        kpiWorkerRef.current.terminate()
-      } catch {
-        // worker may already be terminated
-      }
-      kpiWorkerRef.current = null
-    }
-  }, [applySessionTotals, postKpiWorker])
-
   const pushLog = useCallback((msg: string) => {
-    const line = `${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}  ${msg}`
+    const line = `${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}  ${msg}`
     setLogs((prev) => [...prev.slice(-(MAX_LOG_LINES - 1)), line])
   }, [])
 
@@ -192,8 +158,8 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
       spinContextRef.current = null
       ratesRef.current = null
       setRunStartedAt(null)
-      pushLog(`Stopped: ${reason}`)
-      notify('Balance rules', reason)
+      pushLog(`${getT()('Gestoppt', 'Stopped')}: ${reason}`)
+      notify(getT()('Guthaben-Regeln', 'Balance rules'), reason)
       onHubStatsChange?.({
         source: 'autorun',
         queued: 0,
@@ -206,9 +172,10 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
     [onHubStatsChange, pushLog]
   )
 
+  /** Guthaben der Währung, aus der gesetzt wird. Die oben in der App gewählte Währung kann eine andere sein. */
   const walletUsd = useCallback((rates: Record<string, number>) => {
     const st = useUserStore.getState()
-    const balCur = (st.selectedCurrency || 'btc').toLowerCase()
+    const balCur = (configRef.current.sourceCurrency || 'usdc').toLowerCase()
     const raw = Number(st.balances[balCur] ?? 0)
     const minor = toMinor(raw, balCur)
     const conv = convertMinorToUsdMajor(minor, balCur, rates)
@@ -221,24 +188,24 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
       if (started != null && cfg.stops.maxRuntimeMinutes != null) {
         const mins = (Date.now() - started) / 60000
         if (mins >= cfg.stops.maxRuntimeMinutes) {
-          stopAll('Max runtime reached')
+          stopAll(getT()('Laufzeit erreicht', 'Run time reached'))
           return true
         }
       }
       if (cfg.stops.stopLossUsd != null && balanceUsd < cfg.stops.stopLossUsd) {
-        stopAll(`Stop-Loss (< $${cfg.stops.stopLossUsd})`)
+        stopAll(getT()(`Guthaben unter ${formatUsd(cfg.stops.stopLossUsd)}`, `Balance below ${formatUsd(cfg.stops.stopLossUsd)}`))
         return true
       }
       if (cfg.stops.takeProfitUsd != null && balanceUsd >= cfg.stops.takeProfitUsd) {
-        stopAll(`Take-Profit (≥ $${cfg.stops.takeProfitUsd})`)
+        stopAll(getT()(`Guthaben hat ${formatUsd(cfg.stops.takeProfitUsd)} erreicht`, `Balance reached ${formatUsd(cfg.stops.takeProfitUsd)}`))
         return true
       }
       if (cfg.stops.maxTotalSpins != null && totalSpinsRef.current >= cfg.stops.maxTotalSpins) {
-        stopAll('Max total spins reached')
+        stopAll(getT()('Spin-Grenze erreicht', 'Spin limit reached'))
         return true
       }
       if (cfg.stops.maxLosingStreak != null && losingStreakRef.current >= cfg.stops.maxLosingStreak) {
-        stopAll(`Max losing streak (${cfg.stops.maxLosingStreak})`)
+        stopAll(getT()(`${cfg.stops.maxLosingStreak} Verluste in Folge`, `${cfg.stops.maxLosingStreak} losses in a row`))
         return true
       }
       return false
@@ -251,7 +218,7 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
     const cfg = configRef.current
     const token = accessTokenRef.current
     if (!token) {
-      pushLog('No access token.')
+      pushLog(getT()('Nicht bei Stake angemeldet.', 'Not signed in to Stake.'))
       spinContextRef.current = null
       return false
     }
@@ -260,16 +227,21 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
     try {
       rates = await fetchCurrencyRates(token)
     } catch {
-      pushLog('FX rates: fetch failed — retrying…')
+      pushLog(getT()('Wechselkurse nicht erreichbar, nächster Versuch folgt.', 'Exchange rates unavailable, trying again.'))
       spinContextRef.current = null
       return false
     }
     if (!rates || typeof rates !== 'object') {
-      pushLog('Invalid FX rates.')
+      pushLog(getT()('Wechselkurse nicht lesbar.', 'Exchange rates unreadable.'))
       spinContextRef.current = null
       return false
     }
     ratesRef.current = rates
+    if (!hasStakeRate(cfg.sourceCurrency, rates)) {
+      pushLog(missingRateMessage(cfg.sourceCurrency))
+      spinContextRef.current = null
+      return false
+    }
 
     const balanceUsd = walletUsd(rates)
     setLiveBalanceUsd(balanceUsd)
@@ -295,7 +267,7 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
     }
     const rate = getRateForCurrency(rates, tCurr)
     if (!rate || rate <= 0) {
-      pushLog(`No rate for target currency ${tCurr}`)
+      pushLog(missingRateMessage(tCurr))
       spinContextRef.current = null
       return false
     }
@@ -312,7 +284,7 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
       const slug = String(rule.slotSlug || '').toLowerCase()
       const slot = webSlotsRef.current.find((s) => String(s.slug).toLowerCase() === slug)
       if (!slot) {
-        pushLog(`Unknown slot: "${rule.slotSlug}"`)
+        pushLog(getT()(`Slot „${rule.slotSlug}“ nicht gefunden`, `Slot “${rule.slotSlug}” not found`))
         continue
       }
 
@@ -329,9 +301,9 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
           sess = await provider.startSession(token, slot.slug, sCurr, tCurr)
           sessionRef.current = sess
           activeSlugRef.current = slug
-          pushLog(`Session: ${slot.name || slot.slug}`)
+          pushLog(getT()(`Verbunden mit ${slot.name || slot.slug}`, `Connected to ${slot.name || slot.slug}`))
         } catch (e) {
-          pushLog(`Session ${slot.slug}: ${e instanceof Error ? e.message : String(e)}`)
+          pushLog(`${slot.name || slot.slug}: ${e instanceof Error ? e.message : String(e)}`)
           continue
         }
       }
@@ -343,7 +315,7 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
         rule.betUsd
       )
       if (balanceUsd + 1e-6 < usdAt) {
-        pushLog(`Not enough balance for ~$${usdAt.toFixed(3)} on ${slug} — trying next rule`)
+        pushLog(getT()(`Guthaben reicht nicht für ${formatUsd(usdAt)} auf ${slot.name || slug}, nächste Regel`, `Balance too low for ${formatUsd(usdAt)} on ${slot.name || slug}, trying the next rule`))
         continue
       }
       chosen = {
@@ -359,18 +331,14 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
 
     if (!chosen) {
       spinContextRef.current = null
-      setActiveRuleLabel('No matching rule')
-      setActiveSlotLabel('—')
-      setActiveBetLabel('—')
+      setActiveRule(null)
       return false
     }
 
     spinContextRef.current = chosen
     if (activeRuleIdRef.current !== chosen.rule.id) {
       activeRuleIdRef.current = chosen.rule.id
-      setActiveRuleLabel(`≥ $${chosen.rule.thresholdUsd.toFixed(2)}`)
-      setActiveSlotLabel(chosen.slotName)
-      setActiveBetLabel(`~$${chosen.rule.betUsd.toFixed(2)}`)
+      setActiveRule({ id: chosen.rule.id, betUsd: chosen.usdAt })
     }
     return false
   }, [pushLog, walletUsd, checkGlobalStops, isEuGoldCoins])
@@ -385,6 +353,20 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
     if (!isRunning) return
     runningRef.current = true
     let cancelled = false
+    let errorsInRow = 0
+    const runStart = startTimeRef.current
+    /** Nach einem Fehler neue Verbindung holen: eine abgelaufene würde sonst endlos weiter benutzt. */
+    const afterSpinError = async () => {
+      spinContextRef.current = null
+      sessionRef.current = null
+      activeSlugRef.current = null
+      errorsInRow += 1
+      if (!cancelled && errorsInRow >= MAX_SPIN_ERRORS) {
+        stopAll(getT()(`${errorsInRow} Fehler in Folge`, `${errorsInRow} errors in a row`))
+        return
+      }
+      await sleep(2000)
+    }
 
     const engine = async () => {
       while (!cancelled && runningRef.current) {
@@ -455,46 +437,34 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
 
         try {
           const raw = await provider.placeBet!(ctx.session, ctx.betAmount, false, false, { slotSlug: ctx.slot.slug })
-          const parsed = parseBetResponse(raw as object, ctx.betAmount) as unknown as ParsedBet
+          // Inzwischen gestoppt und neu gestartet: dieser Spin gehört zum alten Lauf.
+          if (startTimeRef.current !== runStart) return
+          // Die Anbieter liefern { data, session, nextSeq }; die nächste Runde braucht die fortgeschriebene Session.
+          const result = raw as { data: object; session?: object; nextSeq?: number }
+          ctx.session = result.session ?? { ...(ctx.session as object), seq: result.nextSeq }
+          sessionRef.current = ctx.session
+          const parsed = parseBetResponse(result.data, ctx.betAmount) as unknown as ParsedBet
           totalSpinsRef.current += 1
           setSessionSpinCount(totalSpinsRef.current)
           ruleSpinCountsRef.current[ctx.rule.id] = (ruleSpinCountsRef.current[ctx.rule.id] || 0) + 1
 
-          const dayKey = new Date().toDateString()
-          if (spinsDayKeyRef.current !== dayKey) {
-            spinsDayKeyRef.current = dayKey
-            setSpinsToday(0)
-          }
-          setSpinsToday((prev) => prev + 1)
-
           if (!parsed.success) {
-            pushLog(`Spin error: ${parsed.error || 'unknown'}`)
-            spinContextRef.current = null
-            await sleep(2000)
+            pushLog(`${getT()('Spin fehlgeschlagen', 'Spin failed')}: ${parsed.error || getT()('unbekannt', 'unknown')}`)
+            await afterSpinError()
             continue
           }
-          if (kpiWorkerRef.current) {
-            postKpiWorker({
-              type: 'spin',
-              betMinor: ctx.betAmount,
-              winMinor: parsed.winAmount ?? 0,
-              currencyCode: cfg.targetCurrency,
-              rates,
-              multiplier: parsed.multiplier ?? 0,
-            })
-          } else {
-            const betUsd = Number(convertMinorToUsdMajor(ctx.betAmount, cfg.targetCurrency, rates)?.usd) || 0
-            const winUsd = Number(convertMinorToUsdMajor(parsed.winAmount ?? 0, cfg.targetCurrency, rates)?.usd) || 0
-            const spinBestMulti = Number(parsed.multiplier)
-            applySessionTotals({
-              wagered: sessionKpiRef.current.wagered + betUsd,
-              payout: sessionKpiRef.current.payout + winUsd,
-              profit: sessionKpiRef.current.profit + (winUsd - betUsd),
-              bestMulti: Number.isFinite(spinBestMulti) && spinBestMulti > sessionKpiRef.current.bestMulti
-                ? spinBestMulti
-                : sessionKpiRef.current.bestMulti,
-            })
-          }
+          errorsInRow = 0
+          const betUsd = Number(convertMinorToUsdMajor(ctx.betAmount, cfg.targetCurrency, rates)?.usd) || 0
+          const winUsd = Number(convertMinorToUsdMajor(parsed.winAmount ?? 0, cfg.targetCurrency, rates)?.usd) || 0
+          const spinBestMulti = Number(parsed.multiplier)
+          applySessionTotals({
+            wagered: sessionKpiRef.current.wagered + betUsd,
+            payout: sessionKpiRef.current.payout + winUsd,
+            profit: sessionKpiRef.current.profit + (winUsd - betUsd),
+            bestMulti: Number.isFinite(spinBestMulti) && spinBestMulti > sessionKpiRef.current.bestMulti
+              ? spinBestMulti
+              : sessionKpiRef.current.bestMulti,
+          })
           const autorunFeedId = parsed.roundId != null && String(parsed.roundId).trim() !== ''
             ? `autorun:${String(parsed.roundId)}`
             : `autorun:${ctx.slot.slug}:${totalSpinsRef.current}:${Date.now()}`
@@ -521,11 +491,8 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
           if (parsed.netResult < 0) losingStreakRef.current += 1
           else losingStreakRef.current = 0
 
-          const mult =
-            parsed.multiplier != null && Number.isFinite(parsed.multiplier)
-              ? ` ${parsed.multiplier.toFixed(2)}x`
-              : ''
-          pushLog(`${ctx.slotName}  net ${parsed.netResult}${mult}`)
+          pushLog(`${ctx.slotName}: ${formatNet(winUsd - betUsd)}${spinBestMulti > 0 ? `, ${formatMulti(spinBestMulti)}` : ''}`)
+          if (cancelled) return
 
           if (
             cfg.stops.stopOnMultiplier != null &&
@@ -533,22 +500,22 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
             Number.isFinite(parsed.multiplier) &&
             parsed.multiplier >= cfg.stops.stopOnMultiplier
           ) {
-            stopAll(`Big win ${parsed.multiplier.toFixed(2)}x (>= ${cfg.stops.stopOnMultiplier}x)`)
+            stopAll(getT()(`Treffer mit ${formatMulti(parsed.multiplier)}`, `Hit of ${formatMulti(parsed.multiplier)}`))
             return
           }
 
           if (cfg.stops.maxTotalSpins != null && totalSpinsRef.current >= cfg.stops.maxTotalSpins) {
-            stopAll('Max total spins reached')
+            stopAll(getT()('Spin-Grenze erreicht', 'Spin limit reached'))
             return
           }
           if (cfg.stops.maxLosingStreak != null && losingStreakRef.current >= cfg.stops.maxLosingStreak) {
-            stopAll(`Max losing streak (${cfg.stops.maxLosingStreak})`)
+            stopAll(getT()(`${cfg.stops.maxLosingStreak} Verluste in Folge`, `${cfg.stops.maxLosingStreak} losses in a row`))
             return
           }
         } catch (e) {
-          pushLog(`placeBet: ${e instanceof Error ? e.message : String(e)}`)
-          spinContextRef.current = null
-          await sleep(2000)
+          if (cancelled) return
+          pushLog(`${getT()('Spin fehlgeschlagen', 'Spin failed')}: ${e instanceof Error ? e.message : String(e)}`)
+          await afterSpinError()
           continue
         }
 
@@ -560,7 +527,7 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
     return () => {
       cancelled = true
     }
-  }, [isRunning, runRuleScan, pushLog, stopAll, walletUsd, checkGlobalStops, applySessionTotals, postKpiWorker, onHubStatsChange])
+  }, [isRunning, runRuleScan, pushLog, stopAll, walletUsd, checkGlobalStops, applySessionTotals, onHubStatsChange])
 
   useEffect(() => {
     const t = window.setTimeout(() => saveAutorunConfigToStorage(effectiveConfig), 400)
@@ -575,35 +542,15 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
     return `${m}m ${r}s`
   }, [isRunning, nowTick, runStartedAt])
 
-  const sortedSlots = useMemo(() => {
-    const q = slotFilter.trim().toLowerCase()
-    const list = [...webSlots]
-    list.sort((a, b) => String(a.name || a.slug).localeCompare(String(b.name || b.slug), 'en'))
-    if (!q) return list
-    return list.filter(
-      (s) => String(s.slug).toLowerCase().includes(q) || String(s.name || '').toLowerCase().includes(q)
-    )
-  }, [webSlots, slotFilter])
-
   const handleStart = () => {
     if (!accessToken) {
-      pushLog('Not signed in / no token.')
-      return
-    }
-    if (!config.rules.length) {
-      pushLog('Add at least one rule.')
-      return
-    }
-    const bad = config.rules.some((r) => !String(r.slotSlug || '').trim())
-    if (bad) {
-      pushLog('Each rule needs a slot.')
+      pushLog(getT()('Nicht bei Stake angemeldet.', 'Not signed in to Stake.'))
       return
     }
     totalSpinsRef.current = 0
     ruleSpinCountsRef.current = {}
     losingStreakRef.current = 0
     applySessionTotals({ wagered: 0, payout: 0, profit: 0, bestMulti: 0 })
-    postKpiWorker({ type: 'reset' })
     sessionRef.current = null
     activeSlugRef.current = null
     activeRuleIdRef.current = null
@@ -616,7 +563,7 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
     runningRef.current = true
     setIsRunning(true)
     setSessionSpinCount(0)
-    pushLog('Balance rules started')
+    pushLog(getT()('Gestartet', 'Started'))
     onHubStatsChange?.({
       source: 'autorun',
       queued: 0,
@@ -632,7 +579,7 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
     spinContextRef.current = null
     setIsRunning(false)
     setRunStartedAt(null)
-    pushLog('Balance rules stopped manually')
+    pushLog(getT()('Von Hand gestoppt', 'Stopped by hand'))
     onHubStatsChange?.({
       source: 'autorun',
       queued: 0,
@@ -642,6 +589,10 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
       ts: Date.now(),
     })
   }
+
+  useRunControl('casino-balance', handleStop, sessionProfitUsd, () => {
+    runningRef.current = false
+  })
 
   const updateRule = (id: string, patch: Partial<AutorunRule>) => {
     setConfig((c) => ({
@@ -656,54 +607,6 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
 
   const deleteRule = (id: string) => {
     setConfig((c) => ({ ...c, rules: c.rules.filter((r) => r.id !== id) }))
-    setEditingId((e) => (e === id ? null : e))
-  }
-
-  const moveRule = (id: string, dir: -1 | 1) => {
-    setConfig((c) => {
-      const idx = c.rules.findIndex((r) => r.id === id)
-      const j = idx + dir
-      if (idx < 0 || j < 0 || j >= c.rules.length) return c
-      const next = c.rules.slice()
-      const t = next[idx]
-      next[idx] = next[j]!
-      next[j] = t!
-      return { ...c, rules: next }
-    })
-  }
-
-  const onDropRule = (targetId: string) => {
-    if (!dragId || dragId === targetId) return
-    setConfig((c) => {
-      const rules = c.rules.filter((r) => r.id !== dragId)
-      const insertAt = rules.findIndex((r) => r.id === targetId)
-      const dragged = c.rules.find((r) => r.id === dragId)
-      if (!dragged) return c
-      if (insertAt < 0) return { ...c, rules: [...rules, dragged] }
-      const next = rules.slice()
-      next.splice(insertAt, 0, dragged)
-      return { ...c, rules: next }
-    })
-    setDragId(null)
-  }
-
-  const testBalanceScan = async () => {
-    if (!accessToken) {
-      pushLog('No token for rate scan.')
-      return
-    }
-    try {
-      const rates = await fetchCurrencyRates(accessToken, { force: true })
-      const balCur = selectedCurrency.toLowerCase()
-      const raw = Number(balances[balCur] || 0)
-      const minor = toMinor(raw, balCur)
-      const conv = convertMinorToUsdMajor(minor, balCur, rates)
-      const usd = conv.usd != null && Number.isFinite(conv.usd) ? conv.usd : 0
-      setLiveBalanceUsd(usd)
-      pushLog(`Test: ${balCur.toUpperCase()} → ~$${usd.toFixed(4)} (rate ok)`)
-    } catch (e) {
-      pushLog(`Test failed: ${e instanceof Error ? e.message : String(e)}`)
-    }
   }
 
   const saveJsonFile = () => {
@@ -714,7 +617,7 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
     a.download = 'autorun-config.json'
     a.click()
     URL.revokeObjectURL(url)
-    pushLog('Config exported.')
+    pushLog(getT()('Regeln als Datei gespeichert.', 'Rules saved as a file.'))
   }
 
   const onPickJsonFile = (ev: ChangeEvent<HTMLInputElement>) => {
@@ -726,382 +629,138 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
       try {
         const parsed = JSON.parse(String(reader.result || '{}'))
         setConfig(normalizeAutorunConfig(parsed))
-        pushLog(`Config loaded: ${file.name}`)
+        pushLog(getT()(`Regeln geladen: ${file.name}`, `Rules loaded: ${file.name}`))
       } catch {
-        pushLog('Could not parse JSON.')
+        pushLog(getT()('Die Datei enthält keine lesbaren Regeln.', 'The file contains no readable rules.'))
       }
     }
     reader.readAsText(file)
   }
 
-  const resetToDemo = () => {
-    setConfig(createDefaultAutorunConfig())
-    pushLog('Demo config restored.')
+  const currencyGroups = useMemo(() => {
+    const site = isEuGoldCoins ? 'eu' : 'com'
+    const group = (owned: string[] | null) => {
+      const { crypto, fiat, goldCoins } = groupSelectableCurrencyOptions(buildSelectableCurrencyOptions({ site, ownedCodes: owned, baseList: ALL_CURRENCIES }))
+      return [{ label: t('Krypto', 'Crypto'), options: crypto }, { label: 'Fiat', options: fiat }, { label: 'Stake.eu', options: goldCoins }]
+    }
+    return { source: group(availableCurrencies?.length ? availableCurrencies : null), target: group(null) }
+  }, [isEuGoldCoins, availableCurrencies, t])
+
+  const rules = config.rules
+  /** Nach Schwelle ordnen, aber erst beim Verlassen der Zeile, damit sie beim Tippen nicht springt. */
+  const sortRules = () => setConfig((c) => ({ ...c, rules: [...c.rules].sort((a, b) => a.thresholdUsd - b.thresholdUsd) }))
+  const ready = rules.length > 0 && rules.every((rule) => rule.slotSlug)
+  const setStop = (key: keyof AutorunConfig['stops']) => (value: number | null) => setConfig((c) => ({ ...c, stops: { ...c.stops, [key]: value } }))
+  /** Häkchen mit Zahl dahinter: null bedeutet aus. */
+  const stopRow = (key: keyof AutorunConfig['stops'], label: string, unit: string, start: number, options: { decimals?: boolean; min?: number } = {}) => {
+    const value = config.stops[key]
+    return (
+      <Check of={[value != null, (on) => setStop(key)(on ? start : null)]} label={label} disabled={isRunning}>
+        <Num of={[value ?? start, setStop(key)]} min={options.min ?? 0} decimals={options.decimals} label={label} disabled={isRunning || value == null} />
+        <small>{unit}</small>
+      </Check>
+    )
   }
 
-  const chip = 'challenge-hub-kpi text-[11px] font-semibold tabular-nums'
-
   return (
-    <div className="space-y-4 min-w-0">
-      <div
-        className="rounded-xl border p-3 flex flex-wrap gap-2 items-center"
-        style={{ borderColor: 'var(--border-subtle)', background: 'color-mix(in srgb, var(--bg-deep) 88%, var(--accent) 4%)' }}
-      >
-        <span className={chip}>Balance ~${liveBalanceUsd != null ? liveBalanceUsd.toFixed(2) : '—'}</span>
-        <span className={chip}>Rule: {activeRuleLabel}</span>
-        <span className={chip}>Slot: {activeSlotLabel}</span>
-        <span className={chip}>Stake: {activeBetLabel}</span>
-        <span className={chip}>Runtime: {runtimeLabel}</span>
-        <span className={chip}>Spins (today): {spinsToday}</span>
-        <span className={chip}>Total (run): {isRunning ? sessionSpinCount : 0}</span>
-        <span className={chip}>Wagered: ${sessionWageredUsd.toFixed(2)}</span>
-        <span className={chip}>Payout: ${sessionPayoutUsd.toFixed(2)}</span>
-        <span className={chip} style={{ color: sessionProfitUsd >= 0 ? 'var(--success)' : 'var(--error)' }}>
-          Profit: {sessionProfitUsd >= 0 ? '+' : ''}${sessionProfitUsd.toFixed(2)}
-        </span>
-        <span className={chip}>Best ×: {sessionBestMulti > 0 ? `${sessionBestMulti.toFixed(2)}x` : '—'}</span>
-      </div>
+    <div className="kit kit-split">
+      <div className="kit-main">
+        {(isRunning || sessionSpinCount > 0) && (
+          <section className="kit-panel" aria-label={t('Verlauf', 'Progress')}>
+            <div className="kit-head"><h2>{isRunning ? t('Läuft', 'Running') : t('Gestoppt', 'Stopped')}{isRunning && <small>{runtimeLabel}</small>}</h2></div>
+            {isRunning && !activeRule && <p className="kit-alert is-soft">{t('Gerade passt keine Regel. Sobald das Guthaben eine Schwelle erreicht, geht es weiter.', 'No rule matches right now. Play resumes once the balance reaches a threshold.')}</p>}
+            <dl className="kit-facts">
+              <Fact label={t('Ergebnis', 'Result')} tone={netTone(sessionProfitUsd)}>{formatNet(sessionProfitUsd)}</Fact>
+              <Fact label={t('Guthaben', 'Balance')}>{liveBalanceUsd == null ? '–' : formatUsd(liveBalanceUsd)}</Fact>
+              <Fact label="Spins">{formatCount(sessionSpinCount)}</Fact>
+              <Fact label={t('Umsatz', 'Wagered')}>{formatUsd(sessionWageredUsd)}</Fact>
+              <Fact label={t('Gewonnen', 'Won')}>{formatUsd(sessionPayoutUsd)}</Fact>
+              <Fact label={t('Bester Spin', 'Best spin')}>{sessionBestMulti > 0 ? formatMulti(sessionBestMulti) : '–'}</Fact>
+            </dl>
+          </section>
+        )}
 
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/80 p-3 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">Rules (order = priority when multiple match)</h3>
-          <button type="button" className="challenge-hub-action" onClick={addRule} disabled={isRunning}>
-            + Rule
-          </button>
-        </div>
-        <p className="text-[11px] text-[var(--text-muted)]">
-          Highest matching threshold wins. Drag rows to reorder. Unknown slugs are skipped.
-        </p>
-
-        <div className="space-y-2">
-          {config.rules.map((rule, index) => {
-            const expanded = editingId === rule.id
-            return (
-              <div
-                key={rule.id}
-                draggable={!isRunning}
-                onDragStart={() => setDragId(rule.id)}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={() => onDropRule(rule.id)}
-                className="rounded-lg border border-[var(--border)] bg-[var(--bg-deep)] p-2 flex flex-col gap-2"
-                style={{ opacity: dragId === rule.id ? 0.55 : 1 }}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="cursor-grab text-[var(--text-muted)] select-none" title="Drag to reorder">
-                    ⋮⋮
-                  </span>
-                  <span className="text-[10px] font-mono text-[var(--text-muted)]">#{index + 1}</span>
-                  <span className="text-xs font-semibold">
-                    ≥ ${rule.thresholdUsd.toFixed(2)} → {rule.slotSlug || '?'} @ ~${rule.betUsd.toFixed(2)}
-                    {rule.maxSpins != null ? `  (max ${rule.maxSpins} Spins)` : ''}
-                  </span>
-                  <div className="flex flex-wrap gap-1 ml-auto">
-                    <button type="button" className="challenge-hub-action" disabled={isRunning} onClick={() => moveRule(rule.id, -1)}>
-                      ↑
-                    </button>
-                    <button type="button" className="challenge-hub-action" disabled={isRunning} onClick={() => moveRule(rule.id, 1)}>
-                      ↓
-                    </button>
-                    <button type="button" className="challenge-hub-action" onClick={() => setEditingId(expanded ? null : rule.id)}>
-                      {expanded ? 'Done' : 'Edit'}
-                    </button>
-                    <button type="button" className="challenge-hub-action" disabled={isRunning} onClick={() => deleteRule(rule.id)}>
-                      Delete
-                    </button>
-                  </div>
-                </div>
-                {expanded && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-[var(--border-subtle)]">
-                    <label className="text-[11px] text-[var(--text-muted)]">
-                      Threshold (USD)
-                      <input
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 text-sm"
-                        value={rule.thresholdUsd}
-                        onChange={(e) => updateRule(rule.id, { thresholdUsd: Number(e.target.value) || 0 })}
-                        disabled={isRunning}
-                      />
-                    </label>
-                    <label className="text-[11px] text-[var(--text-muted)]">
-                      Stake (USD, target)
-                      <input
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 text-sm"
-                        value={rule.betUsd}
-                        onChange={(e) => updateRule(rule.id, { betUsd: Number(e.target.value) || 0 })}
-                        disabled={isRunning}
-                      />
-                    </label>
-                    <label className="text-[11px] text-[var(--text-muted)] sm:col-span-2">
-                      Slot (catalog)
-                      <select
-                        className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 text-sm"
-                        value={sortedSlots.some((s) => String(s.slug).toLowerCase() === rule.slotSlug) ? rule.slotSlug : ''}
-                        onChange={(e) => updateRule(rule.id, { slotSlug: e.target.value.toLowerCase() })}
-                        disabled={isRunning}
-                      >
-                        <option value="">— Select —</option>
-                        {sortedSlots.map((s) => (
-                          <option key={s.slug} value={String(s.slug).toLowerCase()}>
-                            {s.name || s.slug}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="text-[11px] text-[var(--text-muted)] sm:col-span-2">
-                      Slug (manual, e.g. if not in list)
-                      <input
-                        type="text"
-                        className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 text-sm font-mono"
-                        value={rule.slotSlug}
-                        onChange={(e) => updateRule(rule.id, { slotSlug: e.target.value.toLowerCase().replace(/\s+/g, '-') })}
-                        disabled={isRunning}
-                        placeholder="e.g. sweet-bonanza"
-                      />
-                    </label>
-                    <label className="text-[11px] text-[var(--text-muted)] sm:col-span-2">
-                      Slot search (filter list)
-                      <input
-                        type="search"
-                        className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 text-sm"
-                        value={slotFilter}
-                        onChange={(e) => setSlotFilter(e.target.value)}
-                        placeholder="Name or slug…"
-                        disabled={isRunning}
-                      />
-                    </label>
-                    <label className="text-[11px] text-[var(--text-muted)]">
-                      Max spins for this rule (empty = ∞)
-                      <input
-                        type="number"
-                        min={0}
-                        step={1}
-                        className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 text-sm"
-                        value={rule.maxSpins ?? ''}
-                        onChange={(e) => {
-                          const v = e.target.value
-                          updateRule(rule.id, { maxSpins: v === '' ? null : Math.max(0, Math.floor(Number(v))) })
-                        }}
-                        disabled={isRunning}
-                      />
-                    </label>
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      </div>
-
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/80 p-3 grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div className="space-y-2">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">Global stops</h3>
-          <label className="text-[11px] text-[var(--text-muted)] block">
-            Stop-loss: balance &lt; USD (empty = off)
-            <input
-              type="number"
-              step="0.01"
-              className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-deep)] px-2 py-1 text-sm"
-              value={config.stops.stopLossUsd ?? ''}
-              onChange={(e) => {
-                const v = e.target.value
-                setConfig((c) => ({ ...c, stops: { ...c.stops, stopLossUsd: v === '' ? null : Number(v) } }))
-              }}
-              disabled={isRunning}
-            />
-          </label>
-          <label className="text-[11px] text-[var(--text-muted)] block">
-            Take-profit: balance ≥ USD (empty = off)
-            <input
-              type="number"
-              step="0.01"
-              className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-deep)] px-2 py-1 text-sm"
-              value={config.stops.takeProfitUsd ?? ''}
-              onChange={(e) => {
-                const v = e.target.value
-                setConfig((c) => ({ ...c, stops: { ...c.stops, takeProfitUsd: v === '' ? null : Number(v) } }))
-              }}
-              disabled={isRunning}
-            />
-          </label>
-          <label className="text-[11px] text-[var(--text-muted)] block">
-            Max total spins (empty = off)
-            <input
-              type="number"
-              min={0}
-              className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-deep)] px-2 py-1 text-sm"
-              value={config.stops.maxTotalSpins ?? ''}
-              onChange={(e) => {
-                const v = e.target.value
-                setConfig((c) => ({ ...c, stops: { ...c.stops, maxTotalSpins: v === '' ? null : Math.max(0, Math.floor(Number(v))) } }))
-              }}
-              disabled={isRunning}
-            />
-          </label>
-          <label className="text-[11px] text-[var(--text-muted)] block">
-            Max runtime (minutes, empty = off)
-            <input
-              type="number"
-              min={0}
-              step={1}
-              className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-deep)] px-2 py-1 text-sm"
-              value={config.stops.maxRuntimeMinutes ?? ''}
-              onChange={(e) => {
-                const v = e.target.value
-                setConfig((c) => ({ ...c, stops: { ...c.stops, maxRuntimeMinutes: v === '' ? null : Math.max(0, Math.floor(Number(v))) } }))
-              }}
-              disabled={isRunning}
-            />
-          </label>
-          <label className="text-[11px] text-[var(--text-muted)] block">
-            Stop after X losing spins in a row (empty = off)
-            <input
-              type="number"
-              min={1}
-              className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-deep)] px-2 py-1 text-sm"
-              value={config.stops.maxLosingStreak ?? ''}
-              onChange={(e) => {
-                const v = e.target.value
-                setConfig((c) => ({ ...c, stops: { ...c.stops, maxLosingStreak: v === '' ? null : Math.max(1, Math.floor(Number(v))) } }))
-              }}
-              disabled={isRunning}
-            />
-          </label>
-          <label className="text-[11px] text-[var(--text-muted)] block">
-            Stop on a single-spin win of at least X× (empty = off)
-            <input
-              type="number"
-              min={1}
-              step="any"
-              className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-deep)] px-2 py-1 text-sm"
-              value={config.stops.stopOnMultiplier ?? ''}
-              onChange={(e) => {
-                const v = e.target.value
-                setConfig((c) => ({
-                  ...c,
-                  stops: { ...c.stops, stopOnMultiplier: v === '' || !(Number(v) > 0) ? null : Number(v) },
-                }))
-              }}
-              disabled={isRunning}
-            />
-          </label>
-        </div>
-        <div className="space-y-2">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">Session &amp; timing</h3>
-          {isEuGoldCoins ? (
-            <label className="text-[11px] text-[var(--text-muted)] block">
-              Currency (GC / SC)
-              <select
-                className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-deep)] px-2 py-1 text-sm"
-                value={euWalletCurrency || 'sweeps'}
-                onChange={(e) => {
-                  const v = e.target.value.toLowerCase()
-                  setConfig((c) => ({ ...c, sourceCurrency: v, targetCurrency: v }))
-                }}
-                disabled={isRunning}
-                title="Stake.eu: one wallet currency"
-              >
-                {EU_CURRENCIES.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <>
-          <label className="text-[11px] text-[var(--text-muted)] block">
-            Source currency (wallet)
-            <input
-              className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-deep)] px-2 py-1 text-sm"
-              value={effectiveConfig.sourceCurrency}
-              onChange={(e) => setConfig((c) => ({ ...c, sourceCurrency: e.target.value.toLowerCase() }))}
-              disabled={isRunning}
-            />
-          </label>
-          <label className="text-[11px] text-[var(--text-muted)] block">
-            Target currency (slot)
-            <input
-              className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-deep)] px-2 py-1 text-sm"
-              value={effectiveConfig.targetCurrency}
-              onChange={(e) => setConfig((c) => ({ ...c, targetCurrency: e.target.value.toLowerCase() }))}
-              disabled={isRunning}
-            />
-          </label>
-            </>
+        <section className="kit-panel" aria-label={t('Regeln', 'Rules')}>
+          <div className="kit-head">
+            <h2>{t('Welcher Slot bei welchem Guthaben', 'Which slot at which balance')}</h2>
+            <button type="button" className="pult-btn" onClick={addRule} disabled={isRunning}>{t('Regel hinzufügen', 'Add rule')}</button>
+          </div>
+          <p className="kit-note" style={{ marginBottom: 10 }}>{t('Es gilt die höchste Schwelle, die dein Guthaben erreicht. Gespielt wird die kleinste Einsatzstufe ab dem eingetragenen Betrag.', 'The highest threshold your balance reaches applies. The slot plays its lowest stake level from the amount you enter.')}</p>
+          {rules.length === 0 ? <p className="kit-empty">{t('Noch keine Regel. Füg eine hinzu, um zu starten.', 'No rules yet. Add one to start.')}</p> : (
+            <div className="kit-scroll">
+              <table className="kit-table">
+                <thead>
+                  <tr>
+                    <th>{t('Ab Guthaben ($)', 'From balance ($)')}</th>
+                    <th className="is-left" style={{ width: '45%' }}>Slot</th>
+                    <th>{t('Einsatz ab ($)', 'Stake from ($)')}</th>
+                    <th title={t('Danach gilt die nächstniedrigere Regel', 'After that the next lower rule applies')}>{t('Höchstens Spins', 'Max spins')}</th>
+                    <th><span className="sr-only">{t('Löschen', 'Delete')}</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rules.map((rule) => (
+                    <tr key={rule.id} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) sortRules() }} className={isRunning && activeRule?.id === rule.id ? 'is-live' : undefined}>
+                      <td><Num of={[rule.thresholdUsd, (thresholdUsd) => updateRule(rule.id, { thresholdUsd })]} decimals label={t('Ab welchem Guthaben in Dollar', 'From which balance in dollars')} disabled={isRunning} /></td>
+                      <td className="is-left">
+                        <RuleSlotField slots={webSlots} slug={rule.slotSlug} disabled={isRunning} onChange={(slotSlug) => updateRule(rule.id, { slotSlug })} />
+                        {isRunning && activeRule?.id === rule.id && <small>{t(`Spielt gerade mit ${formatUsd(activeRule.betUsd)}`, `Playing now at ${formatUsd(activeRule.betUsd)}`)}</small>}
+                      </td>
+                      <td><Num of={[rule.betUsd, (betUsd) => updateRule(rule.id, { betUsd })]} decimals min={0.01} label={t('Einsatz in Dollar', 'Stake in dollars')} disabled={isRunning} /></td>
+                      <td><Num of={[rule.maxSpins ?? 0, (n) => updateRule(rule.id, { maxSpins: n || null })]} placeholder="∞" label={t('Höchstens so viele Spins', 'At most this many spins')} disabled={isRunning} /></td>
+                      <td><button type="button" className="pult-btn is-quiet" onClick={() => deleteRule(rule.id)} disabled={isRunning}>{t('Löschen', 'Delete')}</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
-          <label className="text-[11px] text-[var(--text-muted)] block">
-            Rule check every {config.scanIntervalSec}s (2–120)
-            <input
-              type="range"
-              min={2}
-              max={120}
-              value={config.scanIntervalSec}
-              onChange={(e) => setConfig((c) => ({ ...c, scanIntervalSec: Number(e.target.value) }))}
-              disabled={isRunning}
-              className="w-full mt-1"
-            />
-          </label>
-          <p className="text-[10px] text-[var(--text-muted)] leading-snug m-0">
-            Spins continue between checks (short pause between spins). The interval only controls slot/rule switching and refreshed FX rates.
-          </p>
+        </section>
+
+        {logs.length > 0 && (
+          <section className="kit-panel" aria-label={t('Protokoll', 'Log')}>
+            <div className="kit-head"><h2>{t('Protokoll', 'Log')}</h2></div>
+            <pre className="kit-log kit-scroll">{[...logs].reverse().join('\n')}</pre>
+          </section>
+        )}
+      </div>
+
+      <aside className="kit-panel kit-side pult-settings" aria-label={t('Einstellungen der Regeln', 'Rule settings')}>
+        <div className="kit-go">
+          {isRunning
+            ? <button type="button" className="pult-btn is-hot" onClick={handleStop}>{t('Regeln stoppen', 'Stop rules')}</button>
+            : <button type="button" className="pult-btn is-primary" onClick={handleStart} disabled={!accessToken || !ready}>{t('Regeln starten', 'Start rules')}</button>}
         </div>
-      </div>
+        {!isRunning && !ready && rules.length > 0 && <p>{t('Jede Regel braucht einen Slot.', 'Every rule needs a slot.')}</p>}
 
-      <div className="flex flex-wrap gap-2 items-center">
-        <button
-          type="button"
-          disabled={isRunning || !accessToken}
-          onClick={handleStart}
-          className="rounded-full px-8 py-3 text-sm font-bold uppercase tracking-wide shadow-lg border-0"
-          style={{
-            background: isRunning ? 'var(--border)' : 'linear-gradient(135deg, #16a34a, #22c55e)',
-            color: '#052e16',
-            cursor: isRunning || !accessToken ? 'not-allowed' : 'pointer',
-            opacity: isRunning || !accessToken ? 0.45 : 1,
-          }}
-        >
-          Start
-        </button>
-        <button
-          type="button"
-          disabled={!isRunning}
-          onClick={handleStop}
-          className="rounded-full px-8 py-3 text-sm font-bold uppercase tracking-wide shadow-lg border-0"
-          style={{
-            background: !isRunning ? 'var(--border)' : 'linear-gradient(135deg, #b91c1c, #ef4444)',
-            color: '#fff',
-            cursor: !isRunning ? 'not-allowed' : 'pointer',
-            opacity: !isRunning ? 0.45 : 1,
-          }}
-        >
-          Stop
-        </button>
-        <button type="button" className="challenge-hub-action" onClick={testBalanceScan}>
-          Test Balance Scan
-        </button>
-        <button type="button" className="challenge-hub-action" onClick={saveJsonFile}>
-          Save config (JSON)
-        </button>
-        <button type="button" className="challenge-hub-action" onClick={() => fileInputRef.current?.click()}>
-          Load config (JSON)
-        </button>
-        <input ref={fileInputRef} type="file" accept="application/json,.json" className="hidden" onChange={onPickJsonFile} />
-        <button type="button" className="challenge-hub-action" onClick={resetToDemo} disabled={isRunning}>
-          Demo defaults
-        </button>
-      </div>
+        <section>
+          <h3>{t('Währung', 'Currency')}</h3>
+          <div className="pult-set-pair">
+            <CurrencyPick of={[effectiveConfig.sourceCurrency, (code) => setConfig((c) => ({ ...c, sourceCurrency: code, ...(isEuGoldCoins ? { targetCurrency: code } : {}) }))]} groups={currencyGroups.source} label={t('Konto', 'Account')} disabled={isRunning} />
+            {!isEuGoldCoins && <CurrencyPick of={[effectiveConfig.targetCurrency, (code) => setConfig((c) => ({ ...c, targetCurrency: code }))]} groups={currencyGroups.target} label={t('Im Spiel', 'In game')} disabled={isRunning} />}
+          </div>
+        </section>
 
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-deep)] p-3">
-        <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-2">Live log (last {MAX_LOG_LINES})</div>
-        <pre className="text-[11px] font-mono text-[var(--text)] whitespace-pre-wrap max-h-48 overflow-y-auto m-0">
-          {logs.length ? logs.join('\n') : 'No entries yet.'}
-        </pre>
-      </div>
+        <section>
+          <h3>{t('Stoppen, wenn', 'Stop when')}</h3>
+          {stopRow('stopLossUsd', t('Guthaben unter', 'Balance below'), '$', 1, { decimals: true })}
+          {stopRow('takeProfitUsd', t('Guthaben erreicht', 'Balance reaches'), '$', 50, { decimals: true })}
+          {stopRow('maxTotalSpins', t('Insgesamt', 'In total'), 'Spins', 1000, { min: 1 })}
+          {stopRow('maxRuntimeMinutes', t('Laufzeit', 'Run time'), 'min', 60, { min: 1 })}
+          {stopRow('maxLosingStreak', t('Verluste in Folge', 'Losses in a row'), '', 50, { min: 1 })}
+          {stopRow('stopOnMultiplier', t('Treffer ab', 'Hit from'), '×', 100, { decimals: true, min: 1 })}
+        </section>
+
+        <details>
+          <summary>{t('Prüfung und Datei', 'Checks and file')}</summary>
+          <Row label={t('Regeln prüfen alle', 'Check rules every')} unit="s" title={t('Gespielt wird dazwischen durchgehend', 'Play continues in between')}><Num of={[config.scanIntervalSec, (scanIntervalSec) => setConfig((c) => ({ ...c, scanIntervalSec }))]} min={2} max={120} label={t('Abstand in Sekunden', 'Interval in seconds')} disabled={isRunning} /></Row>
+          <div className="pult-set-actions">
+            <button type="button" className="pult-btn" onClick={saveJsonFile}>{t('Regeln speichern', 'Save rules')}</button>
+            <button type="button" className="pult-btn" onClick={() => fileInputRef.current?.click()} disabled={isRunning}>{t('Regeln laden', 'Load rules')}</button>
+          </div>
+          <input ref={fileInputRef} type="file" accept="application/json,.json" hidden onChange={onPickJsonFile} />
+        </details>
+      </aside>
     </div>
   )
 })

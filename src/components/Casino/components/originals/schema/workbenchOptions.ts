@@ -15,7 +15,7 @@ export type WorkbenchOnWinLoss = 'reset' | 'increase' | 'decrease' | 'martingale
 
 
 
-export type OriginalsBettingMode = 'automatic' | 'conditions' | 'code' | 'dice-runner'
+export type OriginalsBettingMode = 'automatic' | 'code' | 'dice-runner'
 
 
 

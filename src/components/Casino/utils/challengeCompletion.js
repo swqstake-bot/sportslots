@@ -7,21 +7,6 @@ const HUNTER_STATE_KEY = 'slotbot_hunter_state'
 
 /**
  * @param {string} challengeId
- * @returns {boolean}
- */
-export function isChallengeCompleted(challengeId) {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return false
-    const ids = JSON.parse(raw)
-    return Array.isArray(ids) && ids.includes(challengeId)
-  } catch {
-    return false
-  }
-}
-
-/**
- * @param {string} challengeId
  */
 export function markChallengeCompleted(challengeId) {
   if (!challengeId) return
@@ -35,20 +20,6 @@ export function markChallengeCompleted(challengeId) {
     }
   } catch {
     // ignore
-  }
-}
-
-/**
- * @returns {Set<string>}
- */
-export function getCompletedChallengeIds() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return new Set()
-    const ids = JSON.parse(raw)
-    return new Set(Array.isArray(ids) ? ids : [])
-  } catch {
-    return new Set()
   }
 }
 
@@ -73,17 +44,6 @@ export function syncFromApiChallenges(challenges) {
     if (changed) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify([...ids]))
     }
-  } catch {
-    // ignore
-  }
-}
-
-/**
- * Alle gespeicherten Completions löschen.
- */
-export function clearCompletedChallenges() {
-  try {
-    localStorage.removeItem(STORAGE_KEY)
   } catch {
     // ignore
   }

@@ -119,16 +119,6 @@ function pickStakeRgsClientSeed(clientSeed) {
   return randomRgsFairnessClientSeed()
 }
 
-export async function rotateStakeSeedPair(seed) {
-  const variables = { seed: seed || randomClientSeed() }
-  const res = await StakeApi.mutate(ROTATE_SEED_PAIR_MUTATION, variables)
-  return {
-    ok: !!res?.data?.rotateSeedPair,
-    seed: variables.seed,
-    result: res?.data?.rotateSeedPair ?? null,
-  }
-}
-
 /**
  * Provably-fair Seed für einen Stake-Casino-Slot (RGS / Third-Party mit gameId).
  * `nextHashedServerSeed` = aktueller `userGameFair.serverSeedNext` (nächster Server-Seed-Hash in der Kette).

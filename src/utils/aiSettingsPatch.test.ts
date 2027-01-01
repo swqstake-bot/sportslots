@@ -70,7 +70,7 @@ describe('checkChanges', () => {
     expect(byField.stopLossUsd.risky).toBe(false);
     expect(byField.dailyStakeLimitUsd.risky).toBe(true);
     expect(byField.amount.risky).toBe(true);
-    expect(byField.dryRun.riskNote).toMatch(/real bets/);
+    expect(byField.dryRun.riskNote).toMatch(/real bets/i);
     expect(byField.takeProfitUsd.risky).toBe(false);
   });
 

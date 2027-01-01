@@ -126,23 +126,6 @@ export function clearHubHouseBetRetryBuffer() {
   betShareIdRegistry.clearSession()
 }
 
-export function patchHubFeedRunShareId(runId, shareIid, opts = {}) {
-  const formatted = formatStakeShareBetId(shareIid)
-  if (!formatted || !runId) return false
-  const bets = getChallengeHubRecentBets()
-  const row = pickHubRowForRun(bets, runId, { payoutMultiplier: opts.multiplier }, opts.spinSeq)
-  if (!row?.id) return false
-  if (hubRowHasShareId(row) && formatStakeShareBetId(row.shareIid) === formatted) return true
-  publishChallengeHubBet({
-    id: String(row.id),
-    shareIid: formatted,
-    iid: formatted,
-    hubSettlement: row.hubSettlement === 'pending' ? 'settled' : row.hubSettlement || 'settled',
-    settlementSource: opts.settlementSource || 'logger_reconcile',
-  })
-  return true
-}
-
 export function clearPendingHouseBetsForRun(pendingMap, runId) {
   const rid = String(runId || '')
   if (!rid || !pendingMap || typeof pendingMap !== 'object') return

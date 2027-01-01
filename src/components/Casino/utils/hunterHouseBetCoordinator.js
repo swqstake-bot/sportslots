@@ -119,16 +119,6 @@ function pickRunForHouseBetShare(candidateRuns, hbMult, batchRunBestMulti) {
 
 
 
-/** BetListPanel skips duplicate hub patching while hunter owns houseBet matching. */
-
-export function isHunterHouseBetCoordinatorActive() {
-
-  return hunterCoordinatorActive
-
-}
-
-
-
 /**
 
  * @param {object} ctx
@@ -183,7 +173,6 @@ export function attachHunterHouseBetCoordinator(ctx) {
 
     bestMultiBySlotRef,
 
-    bumpHunterStorageRef,
 
     setActiveRuns,
 
@@ -809,7 +798,6 @@ export function attachHunterHouseBetCoordinator(ctx) {
 
           persistBestBetIdMap(merged)
 
-          bumpHunterStorageRef.current?.()
 
         }
 

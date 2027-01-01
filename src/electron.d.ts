@@ -90,13 +90,7 @@ export interface ElectronAPI {
   getSessionToken: () => Promise<string | null>;
   loadWonSportBets?: (userName: string) => Promise<CachedWonBet[]>;
   saveWonSportBets?: (userName: string, entries: CachedWonBet[], onlyMissing?: boolean) => Promise<void>;
-  fetchLoggerCurrencyRates: () => Promise<Record<string, number>>;
-  saveLoggerBet: (entry: any) => Promise<string | null>;
-  loadLoggerBetLogs: (options?: { limit?: number; fromDate?: string; toDate?: string }) => Promise<any[]>;
-  getLoggerLogsDir: () => Promise<string>;
-  exportLoggerBetLogs: (bets: any[]) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
-  importLoggerBetLogs: () => Promise<{ ok: boolean; cancelled?: boolean; bets?: any[]; saved?: boolean; error?: string }>;
-  deleteAllLoggerBetLogs: () => Promise<{ ok: boolean; deleted?: number; error?: string }>;
+  exportSpins: (bets: any[]) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
   openSlotPopup: (payload: { slug: string; locale?: string; sourceCurrency?: string; targetCurrency?: string; launchUrl?: string }) => Promise<{ ok: boolean; url?: string; popupId?: string; error?: string }>;
   openStakeWithdrawPrefill: (payload: {
     address: string;

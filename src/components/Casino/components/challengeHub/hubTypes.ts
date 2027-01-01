@@ -3,6 +3,8 @@ export interface HubStatsPayload {
   source: 'casino' | 'telegram' | string
   queued: number
   running: number
+  /** Nothing is running or queued yet, but the hunter starts new runs by itself. */
+  armed?: boolean
   completed: number
   /** Runs that failed before completion; display only. */
   failed?: number

@@ -121,10 +121,6 @@ export const subscribeToStakeBalance = makeSubscriber(
   (token, cb) => subscribeToBalanceUpdatesRaw(token, cb)
 )
 
-export function getRealtimeAuditSnapshot() {
-  return { ...realtimeAudit }
-}
-
 export function resetRealtimeAudit() {
   realtimeAudit.houseBetsReceived = 0
   realtimeAudit.houseBetsDuplicate = 0

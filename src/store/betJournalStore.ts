@@ -1,3 +1,4 @@
+import { getT } from '../i18n/useT';
 import { create } from 'zustand';
 import { mergeFinishedBet, type BetJournalEntry, type FinishedBetLike, type UsdRates } from '../utils/betJournal';
 
@@ -80,7 +81,7 @@ function persist(entries: BetJournalEntry[]) {
   if (!account) return;
   void writeMany(account, entries).catch((err) => {
     console.error('Bet journal: save failed', err);
-    useBetJournalStore.setState({ error: 'Some results could not be saved.' });
+    useBetJournalStore.setState({ error: getT()('Einige Ergebnisse ließen sich nicht sichern.', 'Some results could not be saved.') });
   });
 }
 
@@ -100,7 +101,7 @@ export async function loadBetJournal(account: string): Promise<void> {
   } catch (err) {
     if (token !== loadToken) return;
     console.error('Bet journal: load failed', err);
-    useBetJournalStore.setState({ loaded: true, error: 'Saved results could not be loaded.' });
+    useBetJournalStore.setState({ loaded: true, error: getT()('Die gesicherten Ergebnisse ließen sich nicht laden.', 'Saved results could not be loaded.') });
   }
 }
 

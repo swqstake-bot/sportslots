@@ -66,13 +66,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     loadWonSportBets: (userName: string) => ipcRenderer.invoke('sport-won-archive-load', userName),
     saveWonSportBets: (userName: string, entries: unknown[], onlyMissing?: boolean) =>
         ipcRenderer.invoke('sport-won-archive-save', userName, entries, onlyMissing) as Promise<void>,
-    fetchLoggerCurrencyRates: () => ipcRenderer.invoke('logger-fetch-currency-rates'),
-    saveLoggerBet: (entry: any) => ipcRenderer.invoke('logger-save-bet', entry),
-    loadLoggerBetLogs: (options?: { limit?: number; fromDate?: string; toDate?: string }) => ipcRenderer.invoke('logger-load-bet-logs', options),
-    getLoggerLogsDir: () => ipcRenderer.invoke('logger-get-logs-dir'),
-    exportLoggerBetLogs: (bets: any[]) => ipcRenderer.invoke('logger-export-bet-logs', bets),
-    importLoggerBetLogs: () => ipcRenderer.invoke('logger-import-bet-logs'),
-    deleteAllLoggerBetLogs: () => ipcRenderer.invoke('logger-delete-all-bet-logs'),
+    exportSpins: (bets: any[]) => ipcRenderer.invoke('export-spins', bets),
     openSlotPopup: (payload: { slug: string; locale?: string; sourceCurrency?: string; targetCurrency?: string; launchUrl?: string }) =>
         ipcRenderer.invoke('open-slot-popup', payload),
     openStakeWithdrawPrefill: (payload: { address: string; currency: string; chain?: string; locale?: string }) =>

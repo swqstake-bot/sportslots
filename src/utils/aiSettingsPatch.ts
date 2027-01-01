@@ -3,6 +3,7 @@
  * The AI returns { field, value (text), reason }; nothing is applied without the user's click.
  */
 import type { AutoBetSettings } from '../store/autoBetStore';
+import { getT } from '../i18n/useT';
 import { AUTO_BET_UI_STRATEGIES, STRATEGY_DESCRIPTIONS } from './autoBetStrategy';
 
 export type FieldKind = 'number' | 'integer' | 'boolean' | 'enum' | 'text' | 'date';
@@ -16,7 +17,7 @@ export interface FieldSpec {
   max?: number;
   options?: string[];
   /** How a change can raise risk: 'limit' = loss/stake limit where 0 means off; 'stake' = higher means bigger bets; 'flag' = turning it on means more or real betting. */
-  risk?: 'limit' | 'stake' | 'flag-on' | 'flag-off';
+  risk?: 'limit' | 'stake' | 'count' | 'flag-on' | 'flag-off';
 }
 
 export const AI_SETTINGS_FIELDS: FieldSpec[] = [
@@ -39,12 +40,12 @@ export const AI_SETTINGS_FIELDS: FieldSpec[] = [
   { key: 'kellyFraction', kind: 'number', label: 'Kelly share', min: 0, max: 1, risk: 'stake', help: 'Share of the full Kelly stake, e.g. 0.25 = quarter Kelly.' },
   { key: 'stakeMinUsd', kind: 'number', label: 'Min stake (USD)', min: 0, max: 100000, help: 'Lower bound for balancePct and kelly; 0 = skip slips without edge.' },
   { key: 'stakeMaxUsd', kind: 'number', label: 'Max stake (USD)', min: 0, max: 100000, risk: 'limit', help: 'Upper bound for balancePct and kelly; 0 = no cap.' },
-  { key: 'numberOfBets', kind: 'integer', label: 'Bets to place', min: 1, max: 1000, help: 'AutoBet stops after this many slips (unless fill-up is on).' },
+  { key: 'numberOfBets', kind: 'integer', label: 'Bets to place', min: 1, max: 1000, risk: 'count', help: 'AutoBet stops after this many slips (unless fill-up is on).' },
   { key: 'fillUp', kind: 'boolean', label: 'Fill-up', risk: 'flag-on', help: 'Keep filling up to the active-bet limit and re-check every 3 minutes; ignores the bet count.' },
   { key: 'ignoreLiveGames', kind: 'boolean', label: 'Ignore live', help: 'Scan upcoming fixtures only.' },
   { key: 'onlyToday', kind: 'boolean', label: 'Only today', help: 'Only fixtures that start today (local time).' },
   { key: 'maxKickoffDate', kind: 'date', label: 'Until date', help: 'Latest kickoff date YYYY-MM-DD (local); empty = no limit. Ignored when onlyToday is on.' },
-  { key: 'eventFilter', kind: 'text', label: 'Event keyword filter', help: 'Text the fixture or tournament name must contain; empty = all.' },
+  { key: 'eventFilter', kind: 'text', label: 'Event keyword filter', help: 'Comma-separated; fixture or tournament name must contain one; empty = all.' },
   { key: 'marketIncludeKeywords', kind: 'text', label: 'Market include keywords', help: 'Comma-separated; market/outcome text must contain one; empty = all markets.' },
   { key: 'marketExcludeKeywords', kind: 'text', label: 'Market exclude keywords', help: 'Comma-separated; skip markets containing any of them.' },
   { key: 'outcomeIncludeKeywords', kind: 'text', label: 'Outcome include keywords', help: 'Comma-separated; outcome name must contain one (e.g. over, under); empty = all.' },
@@ -60,6 +61,17 @@ export const AI_SETTINGS_FIELDS: FieldSpec[] = [
   { key: 'stakeShield.legsThatCanLose', kind: 'integer', label: 'Shield protection legs', min: 1, max: 5, help: 'Legs that may lose with the shield.' },
   { key: 'stakeShield.strictMode', kind: 'boolean', label: 'Shield strict mode', help: 'Skip the slip when no shield is offered.' },
 ];
+
+const GERMAN: Record<string, string> = {
+  strategy: 'Strategie', gameType: 'Zeitpunkt', sportSlug: 'Sportart', minOdds: 'Quote ab', maxOdds: 'Quote bis', minLegs: 'Tipps ab', maxLegs: 'Tipps bis',
+  stakeMode: 'Höhe des Einsatzes', amount: 'Einsatz je Schein in $', stakeBalancePct: 'Anteil am Guthaben in %', kellyFraction: 'Anteil der Kelly-Formel', stakeMinUsd: 'Einsatz mindestens in $', stakeMaxUsd: 'Einsatz höchstens in $',
+  numberOfBets: 'Anzahl Scheine', fillUp: 'Immer auffüllen', ignoreLiveGames: 'Laufende Spiele auslassen', onlyToday: 'Nur heute', maxKickoffDate: 'Anstoß spätestens am', eventFilter: 'Nur mit diesen Namen',
+  marketIncludeKeywords: 'Markt muss enthalten', marketExcludeKeywords: 'Markt darf nicht enthalten', outcomeIncludeKeywords: 'Tipp muss enthalten', oddsChange: 'Geänderte Quoten', maxSlipsPerOutcome: 'Scheine je Tipp',
+  stopLossUsd: 'Stoppen bei Verlust in $', takeProfitUsd: 'Stoppen bei Gewinn in $', sessionMaxInvestUsd: 'Einsatz je Sitzung in $', dailyStakeLimitUsd: 'Einsatz je Tag in $', dryRun: 'Nur üben', scanLimit: 'Spiele je Suchlauf',
+  'stakeShield.enabled': 'Stake Shield', 'stakeShield.legsThatCanLose': 'Tipps dürfen verlieren', 'stakeShield.strictMode': 'Ohne Shield gar nicht setzen',
+};
+
+const fieldText = (spec: FieldSpec): string => getT()(GERMAN[spec.key] ?? spec.label, spec.label);
 
 const SPEC_BY_KEY = new Map(AI_SETTINGS_FIELDS.map((f) => [f.key, f]));
 
@@ -112,38 +124,40 @@ export interface CheckedChange {
   unchanged: boolean;
 }
 
+const t = (de: string, en: string) => getT()(de, en);
+
 function parseValue(spec: FieldSpec, raw: string, sportSlugs?: string[]): { value?: PatchValue; problem?: string } {
   const text = String(raw ?? '').trim();
   switch (spec.kind) {
     case 'number':
     case 'integer': {
       const n = Number(text.replace(',', '.'));
-      if (!Number.isFinite(n)) return { problem: `"${text}" is not a number` };
+      if (!Number.isFinite(n)) return { problem: t(`„${text}“ ist keine Zahl`, `"${text}" is not a number`) };
       const v = spec.kind === 'integer' ? Math.round(n) : n;
-      if (spec.min != null && v < spec.min) return { problem: `below the minimum ${spec.min}` };
-      if (spec.max != null && v > spec.max) return { problem: `above the maximum ${spec.max}` };
+      if (spec.min != null && v < spec.min) return { problem: t(`unter dem Minimum ${spec.min}`, `below the minimum ${spec.min}`) };
+      if (spec.max != null && v > spec.max) return { problem: t(`über dem Maximum ${spec.max}`, `above the maximum ${spec.max}`) };
       return { value: v };
     }
     case 'boolean': {
-      const t = text.toLowerCase();
-      if (['true', 'on', 'yes', '1'].includes(t)) return { value: true };
-      if (['false', 'off', 'no', '0'].includes(t)) return { value: false };
-      return { problem: `"${text}" is not true/false` };
+      const word = text.toLowerCase();
+      if (['true', 'on', 'yes', '1'].includes(word)) return { value: true };
+      if (['false', 'off', 'no', '0'].includes(word)) return { value: false };
+      return { problem: t(`„${text}“ ist weder an noch aus`, `"${text}" is not true/false`) };
     }
     case 'enum': {
       const match = spec.options?.find((o) => o.toLowerCase() === text.toLowerCase());
-      return match ? { value: match } : { problem: `"${text}" is not one of ${spec.options?.join(', ')}` };
+      return match ? { value: match } : { problem: t(`„${text}“ gibt es nicht`, `"${text}" is not one of ${spec.options?.join(', ')}`) };
     }
     case 'date': {
       if (text === '') return { value: '' };
-      return /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(Date.parse(text)) ? { value: text } : { problem: `"${text}" is not a date (YYYY-MM-DD)` };
+      return /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(Date.parse(text)) ? { value: text } : { problem: t(`„${text}“ ist kein Datum`, `"${text}" is not a date (YYYY-MM-DD)`) };
     }
     case 'text': {
-      if (text.length > 300) return { problem: 'text too long' };
+      if (text.length > 300) return { problem: t('Text zu lang', 'text too long') };
       if (spec.key === 'sportSlug') {
         const known = ['all', 'starting_soon', ...(sportSlugs || [])];
-        if (!text) return { problem: 'empty sport' };
-        if (sportSlugs && sportSlugs.length && !known.includes(text)) return { problem: `unknown sport "${text}"` };
+        if (!text) return { problem: t('Sportart fehlt', 'empty sport') };
+        if (sportSlugs && sportSlugs.length && !known.includes(text)) return { problem: t(`Sportart „${text}“ gibt es nicht`, `unknown sport "${text}"`) };
       }
       return { value: text };
     }
@@ -155,19 +169,21 @@ function riskOf(spec: FieldSpec, before: PatchValue | undefined, after: PatchVal
     case 'limit': {
       const b = Number(before) || 0;
       const a = Number(after) || 0;
-      if (b > 0 && a === 0) return 'turns this limit off';
-      if (b > 0 && a > b) return 'loosens this limit';
+      if (b > 0 && a === 0) return t('Schaltet diese Grenze ab', 'Turns this limit off');
+      if (b > 0 && a > b) return t('Lockert diese Grenze', 'Loosens this limit');
       return undefined;
     }
     case 'stake': {
       const b = Number(before) || 0;
       const a = Number(after) || 0;
-      return a > b ? 'raises the stake' : undefined;
+      return a > b ? t('Erhöht den Einsatz', 'Raises the stake') : undefined;
     }
+    case 'count':
+      return (Number(after) || 0) > (Number(before) || 0) ? t('Setzt mehr Scheine', 'Places more bets') : undefined;
     case 'flag-on':
-      return after === true && before !== true ? 'places more bets' : undefined;
+      return after === true && before !== true ? t('Setzt mehr Scheine', 'Places more bets') : undefined;
     case 'flag-off':
-      return after === false && before === true ? 'turns dry run off: real bets get placed' : undefined;
+      return after === false && before === true ? t('Beendet die Übung, es werden echte Wetten gesetzt', 'Ends practice: real bets get placed') : undefined;
     default:
       return undefined;
   }
@@ -187,19 +203,19 @@ export function checkChanges(
   for (const [field, c] of byField) {
     const spec = SPEC_BY_KEY.get(field);
     if (!spec) {
-      out.push({ field, label: field, before: undefined, after: undefined, reason: c.reason || '', valid: false, problem: 'not a setting the AI may change', risky: false, unchanged: false });
+      out.push({ field, label: field, before: undefined, after: undefined, reason: c.reason || '', valid: false, problem: t('diese Einstellung darf die KI nicht ändern', 'not a setting the AI may change'), risky: false, unchanged: false });
       continue;
     }
     const before = readField(settings, field);
     const parsed = parseValue(spec, c.value, options.sportSlugs);
     if (parsed.value === undefined) {
-      out.push({ field, label: spec.label, before, after: undefined, reason: c.reason || '', valid: false, problem: parsed.problem, risky: false, unchanged: false });
+      out.push({ field, label: fieldText(spec), before, after: undefined, reason: c.reason || '', valid: false, problem: parsed.problem, risky: false, unchanged: false });
       continue;
     }
     const riskNote = riskOf(spec, before, parsed.value);
     out.push({
       field,
-      label: spec.label,
+      label: fieldText(spec),
       before,
       after: parsed.value,
       reason: c.reason || '',
@@ -244,7 +260,7 @@ export function buildSettingsUpdate(checked: CheckedChange[], settings: AutoBetS
 
 export function formatPatchValue(v: PatchValue | undefined): string {
   if (v === undefined) return '—';
-  if (v === '') return '(empty)';
-  if (typeof v === 'boolean') return v ? 'on' : 'off';
+  if (v === '') return t('leer', 'empty');
+  if (typeof v === 'boolean') return v ? t('an', 'on') : t('aus', 'off');
   return String(v);
 }

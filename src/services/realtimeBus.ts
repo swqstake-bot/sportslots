@@ -42,11 +42,6 @@ export function publishRealtimeEvent(source: string, payload: any, correlationId
   return envelope
 }
 
-export function subscribeRealtimeBus(handler: RealtimeHandler) {
-  listeners.add(handler)
-  return () => listeners.delete(handler)
-}
-
 export function getRealtimeBusAudit() {
   return {
     ...audit,

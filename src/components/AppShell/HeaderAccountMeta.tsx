@@ -1,21 +1,22 @@
+import { numberLocale } from '../../i18n/useT'
 import { useStakeAccountMeta } from '../../hooks/useStakeAccountMeta'
 
 function formatUsd(value: number) {
-  return value.toLocaleString('de-DE', {
+  return value.toLocaleString(numberLocale(), {
     minimumFractionDigits: 0,
     maximumFractionDigits: 0,
   })
 }
 
 function formatVipPercent(progress: number) {
-  return (progress * 100).toLocaleString('de-DE', {
+  return (progress * 100).toLocaleString(numberLocale(), {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })
 }
 
 function formatRemainingWager(value: number) {
-  return Math.round(value).toLocaleString('de-DE')
+  return Math.round(value).toLocaleString(numberLocale())
 }
 
 function abbreviateRank(name: string) {

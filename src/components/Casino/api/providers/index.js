@@ -393,17 +393,3 @@ export function getProvider(providerId) {
     },
   }
 }
-
-/**
- * Prüft, ob ein Provider im Frontend verfügbar ist
- */
-export function isWebProvider(providerId) {
-  return providerId in WEB_PROVIDERS
-}
-
-/**
- * Backend-URL für SSP-Provider (Umgebungsvariable oder Default)
- */
-export function getBackendUrl() {
-  return import.meta.env.VITE_SSP_BACKEND_URL || 'http://localhost:3847'
-}

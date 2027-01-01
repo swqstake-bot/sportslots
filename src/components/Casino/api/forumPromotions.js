@@ -1,3 +1,4 @@
+import { getT } from '../../../i18n/useT'
 import { logApiCall } from '../utils/apiLogger'
 import { CASINO_STORAGE_KEYS, readStorageJson, writeStorageJson } from '../utils/storageRegistry'
 
@@ -677,10 +678,6 @@ export function isForumPromoLive(promo, now = Date.now()) {
   return !Number.isFinite(end) || end > now
 }
 
-export function getCachedForumPromotions() {
-  return readCache()
-}
-
 /**
  * @param {{ webSlots?: any[], force?: boolean }} [opts]
  * @returns {Promise<{ promotions: any[], fetchedAt: number, cached?: boolean, error?: string, version?: number }>}
@@ -713,8 +710,9 @@ export async function loadForumPromotions({ webSlots = [], force = false } = {})
       .slice(0, MAX_BOARDS)
     if (boards.length === 0) {
       const cached = readCache()
-      if (cached.promotions.length > 0) return { ...cached, cached: true }
-      throw new Error('No promotion boards available')
+      const error = getT()('Das Forum war nicht erreichbar.', 'The forum could not be reached.')
+      if (cached.promotions.length > 0) return { ...cached, cached: true, error }
+      throw new Error(error)
     }
     const batches = await mapWithLimit(boards, BOARD_CONCURRENCY, async (board) => {
       try {

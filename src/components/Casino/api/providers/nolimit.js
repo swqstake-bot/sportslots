@@ -10,7 +10,6 @@ const NLC_WS_PROTOCOL = '@nolimitcity/game-communication@0.3.0'
 const NLC_WS_CLIENT_VERSION = '1.1.182'
 const NLC_WS_TIMEOUT_MS = 10_000
 const NLC_WS_MAX_CONTINUES = 240
-const DEFAULT_CHIP_AMOUNTS = [1000, 5000, 25000, 100000, 500000, 1000000]
 const DEFAULT_CURRENCY_MULT = 1000
 const EVO_CLIENT_VERSION = '6.20250423.223717.51350-8d183b2fff'
 const DEFAULT_EVO_ORIGIN = 'https://babylonstkn.evo-games.com'
@@ -374,19 +373,6 @@ function addSetCookies(headers, cookieJar) {
 
 function uniqNumbers(arr) {
   return [...new Set((arr || []).map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0))]
-}
-
-function parseChipAmounts(value) {
-  if (!value) return []
-  if (Array.isArray(value)) return uniqNumbers(value)
-  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? [Math.round(value)] : []
-  if (typeof value !== 'string') return []
-  return uniqNumbers(
-    value
-      .split(',')
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isFinite(n) && n > 0)
-  )
 }
 
 function findByKeys(obj, keys, depth = 0) {

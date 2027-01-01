@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { aiClient, type AiFeatureId } from '../../services/aiClient';
+import { getT } from '../../i18n/useT';
+import { aiClient, aiErrorText, type AiFeatureId } from '../../services/aiClient';
 import { useAiStore } from '../../store/aiStore';
 import { getCachedAiResult, setCachedAiResult } from '../../utils/aiResultCache';
 
@@ -73,7 +74,7 @@ export function useAiRun<T>(feature: AiFeatureId, cache?: AiRunCache): AiRunStat
           setCachedAiResult<T>(cacheScope, cacheKey, { data: res.data, costUsd: res.costUsd, model: res.model });
         }
       } else {
-        setError(res.error);
+        setError(aiErrorText(getT(), res.code, res.error));
       }
       void refresh();
     },

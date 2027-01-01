@@ -2,7 +2,10 @@ import type { ConditionBlock, OriginalsWorkbenchOptions } from '../schema/workbe
 
 export type ConditionRoundContext = {
   lastMulti: number
-  lastWin: boolean
+  /** null = vor dem ersten Einsatz */
+  lastWin: boolean | null
+  /** Schon in den Tresor gelegter Gewinn (USD) */
+  vaultedUsd?: number
   rollNumber: number
   lastRollResult?: number
   profitUsd?: number
@@ -20,12 +23,10 @@ export type ConditionActions = {
   resetStats?: boolean
   resetSeed?: boolean
   depositToVault?: { amount: number }
-  turboChange?: 'enable' | 'disable'
   /** Override bet size for next round (absolute $). */
   setBetSize?: number
   addBetSize?: number
   multiplyBetSize?: number
-  switchOverUnder?: boolean
   setWinChance?: number
 }
 
@@ -34,13 +35,21 @@ export type ConditionResult = {
   actions: ConditionActions
 }
 
+/** Diese Bedingungen bleiben wahr. Ohne Merker ginge nach jedem weiteren Einsatz erneut Geld in den Tresor. */
+const LASTING: ConditionBlock['ifType'][] = ['wagerAbove', 'profitBelow', 'drawdownAbove']
+
 function matchesIf(block: ConditionBlock, ctx: ConditionRoundContext): boolean {
   const v = block.ifValue ?? 0
+  if (block.thenType === 'depositToVault') {
+    const unsecured = (ctx.profitUsd ?? 0) - (ctx.vaultedUsd ?? 0)
+    if (block.ifType === 'profitAbove') return unsecured > 0 && unsecured >= v
+    if (LASTING.includes(block.ifType) && ctx.conditionBlockCounters?.[block.id]) return false
+  }
   switch (block.ifType) {
     case 'lastWin':
-      return ctx.lastWin
+      return ctx.lastWin === true
     case 'lastLoss':
-      return !ctx.lastWin
+      return ctx.lastWin === false
     case 'multiAbove':
       return ctx.lastMulti >= v
     case 'multiBelow':
@@ -101,7 +110,7 @@ function applyThen(
       return { patch: { rollOver: !over, betHigh: !over }, actions: {} }
     }
     case 'switchOverUnder':
-      return { patch: {}, actions: { switchOverUnder: true } }
+      return applyThen({ ...block, thenType: 'flipDirection' }, opts, ctx)
     case 'setWinChance': {
       const pct = Math.max(0.0001, Math.min(98.9999, val))
       const mult = 99 / pct
@@ -119,12 +128,9 @@ function applyThen(
       return { patch: {}, actions: { addBetSize: val } }
     case 'multiplyAmount':
       return { patch: {}, actions: { multiplyBetSize: Math.max(0, val) } }
-    case 'enableTurbo':
-      return { patch: {}, actions: { turboChange: 'enable' } }
-    case 'disableTurbo':
-      return { patch: {}, actions: { turboChange: 'disable' } }
     case 'depositToVault': {
-      const amount = val > 0 ? val : Math.max(0, ctx.profitUsd ?? 0)
+      const amount = val > 0 ? val : Math.max(0, (ctx.profitUsd ?? 0) - (ctx.vaultedUsd ?? 0))
+      if (LASTING.includes(block.ifType) && ctx.conditionBlockCounters) ctx.conditionBlockCounters[block.id] = 1
       return { patch: {}, actions: { depositToVault: { amount } } }
     }
     default:

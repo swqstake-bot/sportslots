@@ -30,6 +30,15 @@ export type WorkbenchSessionPublish = {
   targetCurrency?: string
   betLabel?: string
   error?: string
+  /** Eingestellte Spins je Lauf, 0 = ohne Ende. */
+  autospinCount?: number
+  /** Spins im aktuellen Lauf, null wenn keiner läuft. */
+  autospinProgress?: number | null
+  /** Noch kein Einsatz gewählt: die erste Session nimmt das kleinste Level. */
+  betUnset?: boolean
+  /** Gewünschter Einsatz in USD, bis die echten Levels bekannt sind. */
+  wantedBetUsd?: number | null
+  canStepBet?: boolean
 }
 
 type InstanceChip = {

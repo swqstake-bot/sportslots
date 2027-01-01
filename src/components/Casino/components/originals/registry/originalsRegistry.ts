@@ -178,14 +178,6 @@ export function getOriginalsGame(slug: string): OriginalsGameEntry | undefined {
 
 
 
-export function getPlayableGames(): OriginalsGameEntry[] {
-
-  return ORIGINALS_REGISTRY.filter((g) => g.apiReady && g.uiReady)
-
-}
-
-
-
 export const DEFAULT_ORIGINALS_GAME = 'dice'
 
 

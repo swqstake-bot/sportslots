@@ -2,14 +2,17 @@ import { useState, useRef, useEffect, useMemo } from 'react';
 import { useUserStore } from '../store/userStore';
 import { useStakeSiteStore } from '../store/stakeSiteStore';
 import { useLiveWalletBalance } from '../hooks/useLiveWalletBalance';
+import { formatClock } from './Pult/pultFormat';
 import { formatWalletBalanceAmount } from '../utils/walletBalance';
 import { getCurrencyLabel } from './Casino/utils/currencyMeta';
 import {
   buildSelectableCurrencyOptions,
   pickDefaultCurrency,
 } from './Casino/constants/currencies';
+import { useT } from '../i18n/useT';
 
 export function WalletSelector() {
+  const t = useT()
   const user = useUserStore((s) => s.user);
   const balances = useUserStore((s) => s.balances);
   const availableCurrencies = useUserStore((s) => s.availableCurrencies);
@@ -113,11 +116,11 @@ export function WalletSelector() {
 
   const currentBalance = balances[selectedCurrency] || 0;
   const showUsd = preferredSite !== 'eu';
-  const usdLine = formattedUsd.includes('—') ? 'USD: —' : `${formattedUsd} USD`;
+  const usdLine = formattedUsd;
   const syncAt = lastLiveAt && isLive ? lastLiveAt : lastPollAt;
   const syncLabel = syncAt
-    ? `${isLive && lastLiveAt ? 'Live' : 'Updated'} ${new Date(syncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
-    : 'Balance';
+    ? `${isLive && lastLiveAt ? 'Live' : t('Stand', 'Updated')} ${formatClock(syncAt)}`
+    : t('Guthaben', 'Balance');
 
   return (
     <div className="wallet-selector relative z-50" ref={dropdownRef}>
@@ -160,16 +163,16 @@ export function WalletSelector() {
       </button>
 
       {isOpen && (
-        <div role="dialog" aria-label="Wallet selection" className="wallet-selector-menu absolute right-0 mt-2 w-64 rounded-lg overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200 z-50" style={{ background: 'var(--app-bg-card)', border: '1px solid var(--app-border)', boxShadow: 'none' }}>
+        <div role="dialog" aria-label={t('Guthaben wählen', 'Wallet selection')} className="wallet-selector-menu absolute right-0 mt-2 w-64 rounded-lg overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200 z-50" style={{ background: 'var(--app-bg-card)', border: '1px solid var(--app-border)', boxShadow: 'none' }}>
           <div className="p-3 border-b flex justify-between items-center" style={{ background: 'var(--app-bg-deep)', borderColor: 'var(--app-border)' }}>
-             <h3 className="text-xs font-bold text-white uppercase tracking-wider">Wallet</h3>
+             <h3 className="text-xs font-bold text-white uppercase tracking-wider">{t('Guthaben', 'Wallet')}</h3>
              <button
               type="button"
               onClick={() => openStakeWalletPage('wallet')}
               className="text-[10px] font-bold hover:underline"
               style={{ color: 'var(--app-accent)' }}
             >
-              Manage
+              {t('Verwalten', 'Manage')}
             </button>
           </div>
           
@@ -208,7 +211,7 @@ export function WalletSelector() {
                 </button>
               ))
             ) : (
-               <div className="p-4 text-center text-xs italic" style={{ color: 'var(--app-text-muted)' }}>No balances found</div>
+               <div className="p-4 text-center text-xs italic" style={{ color: 'var(--app-text-muted)' }}>{t('Kein Guthaben gefunden', 'No balances found')}</div>
             )}
           </div>
            <div className="p-2 grid grid-cols-2 gap-2" style={{ background: 'var(--app-bg-deep)', borderTop: '1px solid var(--app-border)' }}>
@@ -217,7 +220,7 @@ export function WalletSelector() {
                 onClick={() => openStakeWalletPage('deposit')}
                 className="py-2.5 bg-[#1475e1] hover:bg-[#1464c0] text-white font-bold text-[10px] rounded-[4px] transition-colors shadow-lg uppercase tracking-wider"
               >
-                  Deposit
+                  {t('Einzahlen', 'Deposit')}
               </button>
               <button
                 type="button"
@@ -225,7 +228,7 @@ export function WalletSelector() {
                 className="py-2.5 text-white font-bold text-[10px] rounded-[4px] transition-colors shadow-lg uppercase tracking-wider"
                 style={{ background: 'var(--app-border)' }}
               >
-                  Withdraw
+                  {t('Auszahlen', 'Withdraw')}
               </button>
            </div>
         </div>

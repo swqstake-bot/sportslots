@@ -1,84 +1,54 @@
-import { useState } from 'react';
-import { useAutoBetStore } from '../../store/autoBetStore';
-import { settingsCatalog, settingsForAi, type ProposedChange } from '../../utils/aiSettingsPatch';
-import { AiChangesPreview } from './AiChangesPreview';
-import { AiError, AiKeyHint, AiMeta } from './AiCommon';
-import { useAiRun } from './useAiRun';
+import { useState } from 'react'
+import { useT } from '../../i18n/useT'
+import { useAutoBetStore } from '../../store/autoBetStore'
+import { settingsCatalog, settingsForAi, type ProposedChange } from '../../utils/aiSettingsPatch'
+import { AiChangesPreview } from './AiChangesPreview'
+import { AiBox, AiList } from './AiCommon'
+import { useAiRun } from './useAiRun'
 
 interface ProfileAnswer {
-  summary: string;
-  changes: ProposedChange[];
-  unmapped: string[];
-  assumptions: string[];
-  profileName: string;
+  summary: string
+  changes: ProposedChange[]
+  unmapped: string[]
+  assumptions: string[]
+  profileName: string
 }
 
-const EXAMPLE = 'e.g. "Tennis today, odds 1.3 to 1.6 per leg, 3 legs, max 2 $ per slip, stop at −20 $"';
-
-/** K2 — describe a profile in one sentence; the AI turns it into AutoBet setting changes to review. */
+/** Ein Satz wird zu Änderungen an den AutoBet-Einstellungen, die man vor dem Übernehmen sieht. */
 export function AiProfileComposer({ sports }: { sports: Array<{ name: string; slug: string }> }) {
-  const [text, setText] = useState('');
-  const ai = useAiRun<ProfileAnswer>('autobet-profile');
-  const sportSlugs = sports.map((s) => s.slug);
+  const t = useT()
+  const [text, setText] = useState('')
+  const ai = useAiRun<ProfileAnswer>('autobet-profile')
 
   const build = () => {
-    const settings = useAutoBetStore.getState().settings;
     void ai.run({
       description: text.trim(),
       today: new Date().toDateString(),
-      currentSettings: settingsForAi(settings),
+      currentSettings: settingsForAi(useAutoBetStore.getState().settings),
       settingsCatalog: settingsCatalog(),
-      sports: sports.map((s) => ({ slug: s.slug, name: s.name })),
-    });
-  };
+      sports: sports.map(({ slug, name }) => ({ slug, name })),
+    })
+  }
 
   return (
-    <section className="copy-feed-block">
-      <div className="ai-panel-head">
-        <div>
-          <h3 className="copy-feed-kicker"><span className="ai-badge">AI</span>Describe a profile</h3>
-          <p className="sports-section-hint">Write what AutoBet should do; you review every change before it is applied.</p>
-        </div>
-      </div>
-      {ai.hasKey === false ? (
-        <AiKeyHint />
-      ) : (
+    <AiBox ai={ai} title={t('Einstellungen in einem Satz beschreiben', 'Describe the settings in one sentence')} info={t('Schreib, was AutoBet tun soll. Du siehst jede Änderung, bevor sie gilt.', 'Write what AutoBet should do. You see every change before it applies.')}>
+      <textarea
+        className="kit-code is-text"
+        value={text}
+        maxLength={600}
+        aria-label={t('Was soll AutoBet tun?', 'What should AutoBet do?')}
+        placeholder={t('Heute Tennis, Quote 1,3 bis 1,6 je Tipp, 3 Tipps, höchstens 2 $ je Schein, Schluss bei 20 $ Verlust', 'Tennis today, odds 1.3 to 1.6 per pick, 3 legs, at most $2 per slip, stop at a loss of $20')}
+        onChange={(event) => setText(event.target.value)}
+      />
+      <button type="button" className="pult-btn" disabled={ai.running || text.trim().length < 5} onClick={build}>{ai.running ? t('Wird übersetzt…', 'Translating…') : t('Vorschlag machen', 'Make a proposal')}</button>
+      {ai.data && (
         <>
-          <textarea
-            className="ai-textarea"
-            value={text}
-            maxLength={600}
-            placeholder={EXAMPLE}
-            onChange={(e) => setText(e.target.value)}
-          />
-          <div className="ai-actions">
-            <button type="button" className="sports-secondary-btn" disabled={ai.running || text.trim().length < 5} onClick={build}>
-              {ai.running ? 'Building…' : 'Build profile'}
-            </button>
-          </div>
+          <p>{ai.data.summary}</p>
+          <AiChangesPreview changes={ai.data.changes} sportSlugs={sports.map((sport) => sport.slug)} profileName={ai.data.profileName} />
+          <AiList title={t('Geht mit AutoBet nicht', 'Not possible with AutoBet')} items={ai.data.unmapped} />
+          <AiList title={t('Angenommen', 'Assumed')} items={ai.data.assumptions} />
         </>
       )}
-      <AiError error={ai.error} />
-      {ai.data && (
-        <div className="ai-panel">
-          <p className="ai-summary">{ai.data.summary}</p>
-          <AiChangesPreview changes={ai.data.changes} sportSlugs={sportSlugs} profileName={ai.data.profileName} />
-          {ai.data.unmapped.length > 0 && (
-            <div className="ai-section">
-              <h4>Not possible with AutoBet settings</h4>
-              <ul className="ai-list">{ai.data.unmapped.map((u, i) => <li key={i}>{u}</li>)}</ul>
-            </div>
-          )}
-          {ai.data.assumptions.length > 0 && (
-            <div className="ai-section">
-              <h4>Assumptions</h4>
-              <ul className="ai-list">{ai.data.assumptions.map((u, i) => <li key={i}>{u}</li>)}</ul>
-            </div>
-          )}
-          <AiMeta costUsd={ai.costUsd} model={ai.model} />
-        </div>
-      )}
-      {!ai.data && ai.costUsd != null && <AiMeta costUsd={ai.costUsd} model={null} />}
-    </section>
-  );
+    </AiBox>
+  )
 }

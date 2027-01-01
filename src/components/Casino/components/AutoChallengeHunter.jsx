@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef, useMemo, useCallback, startTransition } from 'react'
-import '../styles/challenge-workspace.css'
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { HUNTER_MAX_SPIN_ERRORS, hunterErrorRetryMs } from '../utils/telegramHunterRun'
+import { useRunControl } from '../../../engine/runControls'
 import {
   fetchClaimedChallengesFirstPage,
   fetchChallengeListMerged,
@@ -7,10 +8,9 @@ import {
   extractProviderGroupSlug,
 } from '../api/stakeChallenges'
 import { getProvider } from '../api/providers'
-import { isFiat, isStable, formatAmount, formatBetLabel, formatChallengeAmountWithSymbol, toUnits, toMinor, ZERO_DECIMAL_CURRENCIES } from '../utils/formatAmount'
+import { isFiat, isStable, formatAmount, formatChallengeAmountWithSymbol, toUnits, toMinor, ZERO_DECIMAL_CURRENCIES } from '../utils/formatAmount'
 import { isGoldCoinCurrency } from '../utils/currencyMeta'
 import { parseBetResponse } from '../utils/parseBetResponse'
-import { Button } from './ui/Button'
 import { CURRENCY_GROUPS, EU_CURRENCIES, PROVIDER_CURRENCIES, isEuGoldCoinCode } from '../constants/currencies'
 import { useStakeSiteStore } from '../../../store/stakeSiteStore'
 import { notifyChallengeStart, requestNotificationPermission } from '../utils/notifications'
@@ -43,31 +43,29 @@ import { setHunterSlotTargets } from '../utils/hunterSlotTargetsBridge'
 import { attachHunterHouseBetCoordinator } from '../utils/hunterHouseBetCoordinator'
 import { isChallengeHubResourceMode, setChallengeHubResourceMode } from '../utils/challengeHubResourceMode'
 import { betShareIdRegistry } from '../utils/betShareIdRegistry'
-import {
-  usdLimitToInputStr,
-  parseUsdLimitInput,
-  isUsdLimitInputCharsOk,
-} from '../utils/usdLimitInput'
 import { saveFirstSlotWinIfNeeded } from '../utils/slotFirstWin'
 import { getHunterState, saveHunterState, clearHunterState, syncFromApiChallenges, markChallengeCompleted } from '../utils/challengeCompletion'
 import { getChallengeHubRecentBets, publishChallengeHubBet } from '../utils/challengeHubLiveFeed'
-import { hubFeedToLoggerExportRows } from '../utils/hubSessionExport'
+import { spinExportRows } from '../utils/hubSessionExport'
 import {
   clearPendingHouseBetsForRun,
-  patchHubFeedEntryFromHouseBet,
 } from '../utils/challengeHubBetIdPatch'
 import { buildUsdSpinDelta } from '../utils/casinoStatsEngine'
 import { buildStakeCasinoFairnessReferer, rotateStakeRgsGameSeed } from '../api/stakeFairness'
-import { useVirtualizer } from '@tanstack/react-virtual'
-import { usePrefersReducedMotion } from '../../../hooks/usePrefersReducedMotion'
-import { TipMenu } from '../../ui/TipMenu'
-import OriginalsProfitChart, { profitsToChartData } from './OriginalsProfitChart'
 import { waitCasinoAccountPace } from '../utils/casinoAccountPace'
-import { HunterRunCard } from './HunterRunCard'
-import ChallengeDifficultyBadge from './challengeHub/ChallengeDifficultyBadge'
+import { getT, useT } from '../../../i18n/useT'
+import { Chart, Fact } from '../../Pult/kit'
+import { formatClock, formatCount, formatNet, formatTarget, formatTimes, formatUsd, netTone } from '../../Pult/pultFormat'
+import { receiveHunts } from '../utils/hunterInbox'
+import { pickForQueue, reachedLimit } from '../utils/hunterRules'
+import { LiveHouseBetsPanel } from './challengeHub/LiveHouseBetsPanel'
+import { FoundChallenges } from './hunter/FoundChallenges'
+import { HunterFeed } from './hunter/HunterFeed'
+import { HunterQueue } from './hunter/HunterQueue'
+import { HunterRuns } from './hunter/HunterRuns'
+import { HunterSettings } from './hunter/HunterSettings'
 import {
   assessChallengeDifficulty,
-  difficultySortScore,
   clearDifficultyCache,
 } from '../utils/challengeDifficulty'
 import { isCruncherRateOrOverloadError } from '../api/stakeCruncherRequestQueue'
@@ -86,7 +84,6 @@ const CLAIMED_POLL_INTERVAL_MS = 15 * 1000
 /** DevTools: [Hunter-BetID] — nur bei Bedarf auf true (sonst volle Konsole). */
 const DEBUG_HUNTER_BETID_MATCH = false
 /** Chrome/F12-Konsole: Best-Multi + Bet-ID als `console.table` bei Änderung (zum Prüfen von Share-IDs). */
-const LOG_HUNTER_BEST_TO_CONSOLE = false
 /** Wenn houseBets nie matcht: Best-Multi-UI trotzdem aus HTTP (sonst hängt die Anzeige). */
 const HOUSEBET_DEFERRED_UI_MULTI_MS = 5000
 /** Dedup-Set pro Run: ohne Obergrenze wächst der Speicher bei 200k+ Spins linear → UI/GC-Probleme. */
@@ -94,7 +91,6 @@ const HUNTER_SEEN_ROUND_DEDUP_MAX = 8000
 const PROFIT_CHART_CAPACITY = 1000
 const HUNTER_ACTIVE_RUNS_UI_FLUSH_MS = 400
 const HUNTER_ACTIVE_RUNS_UI_FLUSH_MS_RESOURCE = 2000
-const HUNTER_ACTIVE_RUNS_UI_FLUSH_EVERY_SPINS = 6
 /** UI-Obergrenze parallele Hunter-Läufe. */
 const CHALLENGE_PARALLEL_SLIDER_MAX = 100
 
@@ -184,18 +180,6 @@ function resolveHunterWinForStats(betMinor, winMinor, multi) {
   return implied > 0 ? implied : 0
 }
 
-/** Minor units → USD (wie im Spin-Loop: toUnits * Kurs) */
-function minorToUsd(amountMinor, currency, rates) {
-  if (amountMinor == null || currency == null) return 0
-  const n = Number(amountMinor)
-  if (!Number.isFinite(n)) return 0
-  const c = String(currency).toLowerCase()
-  const r = getRateForCurrency(rates, c)
-  if (!r) return 0
-  return toUnits(n, c) * r
-}
-
-/** Effektiver USD-Wert nach gleicher Rundung wie beim Hunter-Lauf (ceil + toMinor). */
 function effectiveUsdAfterRounding(minBetUsd, rate, tCurr) {
   const c = (tCurr || '').toLowerCase()
   if (!rate || rate <= 0) return null
@@ -322,7 +306,6 @@ const HUNTER_SPIN_DELAY_MS = 0
 const STAKE_RGS_FAIRNESS_AFTER_SPIN_MS = 500
 /** Voller Wechsel (rotate + neue Session): so viele Versuche bei Fehler, bevor abgebrochen wird. */
 const STAKE_RGS_SEED_RESET_SWITCH_ATTEMPTS = 4
-const HUNTER_SPIN_ERROR_RETRY_MS = 0
 /** Nach Session-Timeout / abgelaufener Session: 2–3s Pause, dann `startSession` + weiter spinnen (max. Versuche). */
 const SESSION_TIMEOUT_RECOVERY_DELAY_MS = 2500
 const SESSION_TIMEOUT_RECOVERY_MAX = 5
@@ -517,61 +500,6 @@ function shouldPersistOverallBetId(slug, storageSlug, spinMulti, bestMultiBySlot
   return Number(spinMulti) + tol >= best
 }
 
-/**
- * Rekord-Multi (State), Lifetime-Bet-ID (Storage), Run-Best× + Run-Bet-ID (activeRuns).
- */
-function buildHunterBestConsoleSnapshot(bestMultiBySlot, activeRuns) {
-  const runBestBySlug = {}
-  const betRunBySlug = {}
-  for (const r of Object.values(activeRuns || {})) {
-    if (!r?.slotSlug) continue
-    const slug = r.slotSlug
-    const br = Number(r.bestMultiRun) || 0
-    if (br > (runBestBySlug[slug] ?? 0)) runBestBySlug[slug] = br
-    const bid = r.bestBetId && String(r.bestBetId).trim()
-    // Run-Bet-ID: jede gesetzte ID anzeigen (Persist-Regel gilt nur für Lifetime-Map / Links).
-    if (bid) {
-      const prev = betRunBySlug[slug]
-      if (!prev || br >= prev.br) betRunBySlug[slug] = { betId: bid, br }
-    }
-  }
-  let persisted = {}
-  try {
-    persisted = loadBestBetIdMap() || {}
-  } catch (_) {}
-  const slugs = new Set([
-    ...Object.keys(bestMultiBySlot || {}),
-    ...Object.keys(runBestBySlug),
-    ...Object.keys(betRunBySlug),
-    ...Object.keys(persisted),
-  ])
-  const rows = []
-  for (const slug of slugs) {
-    const rec = bestMultiBySlot[slug]
-    const bestRecord = rec != null && Number.isFinite(Number(rec)) && Number(rec) > 0 ? Number(rec) : null
-    const runBest = runBestBySlug[slug] ?? null
-    const betIdOverall =
-      persisted[slug] && isPersistableStakeHouseBetShareId(persisted[slug]) ? String(persisted[slug]).trim() : null
-    const betIdRun = betRunBySlug[slug]?.betId || null
-    if (
-      bestRecord != null ||
-      (runBest != null && runBest > 0) ||
-      betIdOverall ||
-      betIdRun
-    ) {
-      rows.push({
-        slug,
-        bestRecord: bestRecord != null ? Number(bestRecord.toFixed(4)) : null,
-        betIdOverall: betIdOverall || null,
-        runBest: runBest != null && runBest > 0 ? Number(runBest.toFixed(4)) : null,
-        betIdRun: betIdRun || null,
-      })
-    }
-  }
-  rows.sort((a, b) => (b.bestRecord ?? b.runBest ?? 0) - (a.bestRecord ?? a.runBest ?? 0))
-  return rows
-}
-
 const HUNTER_FILTER_STORAGE_KEY = 'slotbot_hunter_filter_settings'
 
 const DEFAULT_HUNTER_FILTERS = {
@@ -585,6 +513,8 @@ const DEFAULT_HUNTER_FILTERS = {
   stopProfit: 0,
   /** Per Kurs+Rundung kleinste USD-Überschreitung über minBet; nach Session: kleinster passender betLevel */
   autoOptimalTargetCurrency: true,
+  /** Stake-Engine-Slots: Seed nach so vielen Spins wechseln, 0 = aus. */
+  seedEvery: 0,
 }
 
 function clampHunterInt(n, min, max) {
@@ -604,12 +534,13 @@ function normalizeHunterFilterObject(o) {
     sourceCurrency: src || DEFAULT_HUNTER_FILTERS.sourceCurrency,
     targetCurrency: tgt || DEFAULT_HUNTER_FILTERS.targetCurrency,
     maxParallel: clampHunterInt(o.maxParallel, 1, CHALLENGE_PARALLEL_SLIDER_MAX),
-    stopLoss: Number.isFinite(Number(o.stopLoss)) ? Number(o.stopLoss) : 0,
-    stopProfit: Number.isFinite(Number(o.stopProfit)) ? Number(o.stopProfit) : 0,
+    stopLoss: Math.abs(Number(o.stopLoss) || 0),
+    stopProfit: Math.abs(Number(o.stopProfit) || 0),
     autoOptimalTargetCurrency:
       typeof o.autoOptimalTargetCurrency === 'boolean'
         ? o.autoOptimalTargetCurrency
         : DEFAULT_HUNTER_FILTERS.autoOptimalTargetCurrency,
+    seedEvery: clampHunterInt(o.seedEvery ?? 0, 0, 100000),
   }
 }
 
@@ -668,75 +599,33 @@ function saveHunterFilters(payload) {
 /** Einmal beim Modul-Load – konsistente Startwerte für alle useState-Felder */
 const hunterFiltersInitial = loadHunterFilters()
 
-const STYLES = {
-  container: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '1rem',
-    // Grow with content so Found Challenges (below the grid) stays reachable.
-    // height:100% + overflow:hidden clipped the bottom list and ate wheel events.
-    minHeight: 0,
-  },
-  inputGroup: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '0.25rem',
-  },
-  label: {
-    fontSize: '0.75rem',
-    color: 'var(--text-muted)',
-  },
-  input: {
-    padding: '0.4rem',
-    background: 'var(--bg-deep)',
-    border: '1px solid var(--border)',
-    borderRadius: 'var(--radius-sm)',
-    color: 'var(--text)',
-    fontSize: '0.85rem',
-  },
-  statRow: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    fontSize: '0.8rem',
-    marginBottom: '0.25rem',
-    fontVariantNumeric: 'tabular-nums',
-  }
-}
-
 export default function AutoChallengeHunter({
   accessToken,
   webSlots = [],
   onDiscoveredSlots,
   onSelectChallenge,
   onHubStatsChange,
-  resourceMode = false,
 }) {
+  const t = useT()
   const preferredSite = useStakeSiteStore((s) => s.preferredSite)
   const isEuGoldCoins = preferredSite === 'eu'
-  const [minMinBet, setMinMinBet] = useState(hunterFiltersInitial.minMinBet)
-  const [maxMinBet, setMaxMinBet] = useState(hunterFiltersInitial.maxMinBet)
-  const [minPrizeUsd, setMinPrizeUsd] = useState(hunterFiltersInitial.minPrizeUsd)
-  const [sourceCurrency, setSourceCurrency] = useState(hunterFiltersInitial.sourceCurrency)
-  const [targetCurrency, setTargetCurrency] = useState(hunterFiltersInitial.targetCurrency)
-  const [huntEnabled, setHuntEnabled] = useState(false)
-  const [autoStart, setAutoStart] = useState(false)
-  const [maxParallel, setMaxParallel] = useState(hunterFiltersInitial.maxParallel)
-  const [stopLoss, setStopLoss] = useState(hunterFiltersInitial.stopLoss)
-  const [stopProfit, setStopProfit] = useState(hunterFiltersInitial.stopProfit)
-  const [stopLossStr, setStopLossStr] = useState(() => usdLimitToInputStr(hunterFiltersInitial.stopLoss))
-  const [stopProfitStr, setStopProfitStr] = useState(() => usdLimitToInputStr(hunterFiltersInitial.stopProfit))
-  const [autoOptimalTargetCurrency, setAutoOptimalTargetCurrency] = useState(
-    hunterFiltersInitial.autoOptimalTargetCurrency
-  )
-  const [hunterSettingsOpen, setHunterSettingsOpen] = useState(true)
+  const [settings, setSettings] = useState(hunterFiltersInitial)
+  const { minMinBet, maxMinBet, minPrizeUsd, sourceCurrency, targetCurrency, autoOptimalTargetCurrency } = settings
+  const changeSettings = useCallback((part) => setSettings((prev) => ({ ...prev, ...part })), [])
+  const field = (name) => [settings[name], (value) => changeSettings({ [name]: value })]
+  /** Laufende Läufe lesen Grenzen und Seed-Wechsel hier, damit Änderungen sofort gelten. */
+  const settingsRef = useRef(settings)
+  /** Neue Challenges laden, passende einreihen und spielen. */
+  const [auto, setAuto] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [userPresets, setUserPresets] = useState(loadUserPresets)
 
-  const [userPresets, setUserPresets] = useState(() => loadUserPresets())
-  const [presetNameDraft, setPresetNameDraft] = useState('')
-  const [presetSelectValue, setPresetSelectValue] = useState('')
+  useEffect(() => {
+    settingsRef.current = settings
+    saveHunterFilters(settings)
+  }, [settings])
 
-  const cryptoOptions = useMemo(() => CURRENCY_GROUPS.crypto, [])
-  const fiatOptions = useMemo(() => CURRENCY_GROUPS.fiat, [])
-  const euCurrencyOptions = useMemo(() => EU_CURRENCIES, [])
   /** Dropdown: gleiche Kandidaten wie Session-Probes (stakeEngine). EU: nur GC/SC. */
   const hunterTargetCurrencyOptions = useMemo(() => {
     if (isEuGoldCoins) return EU_CURRENCIES.map((c) => c.value)
@@ -750,49 +639,23 @@ export default function AutoChallengeHunter({
   useEffect(() => {
     if (isEuGoldCoins) {
       const next = isEuGoldCoinCode(sourceCurrency) ? sourceCurrency : 'sweeps'
-      if (sourceCurrency !== next) setSourceCurrency(next)
-      if (targetCurrency !== next) setTargetCurrency(next)
-      if (autoOptimalTargetCurrency) setAutoOptimalTargetCurrency(false)
+      if (sourceCurrency !== next || targetCurrency !== next || autoOptimalTargetCurrency) {
+        changeSettings({ sourceCurrency: next, targetCurrency: next, autoOptimalTargetCurrency: false })
+      }
       return
     }
-    let src = sourceCurrency
-    let tgt = targetCurrency
-    if (isEuGoldCoinCode(src)) src = DEFAULT_HUNTER_FILTERS.sourceCurrency
-    if (isEuGoldCoinCode(tgt)) tgt = DEFAULT_HUNTER_FILTERS.targetCurrency
-    if (src !== sourceCurrency) setSourceCurrency(src)
-    if (tgt !== targetCurrency) setTargetCurrency(tgt)
-  }, [isEuGoldCoins, sourceCurrency, targetCurrency, autoOptimalTargetCurrency])
-
-  const prefersReducedMotion = usePrefersReducedMotion()
+    if (isEuGoldCoinCode(sourceCurrency)) changeSettings({ sourceCurrency: DEFAULT_HUNTER_FILTERS.sourceCurrency })
+    if (isEuGoldCoinCode(targetCurrency)) changeSettings({ targetCurrency: DEFAULT_HUNTER_FILTERS.targetCurrency })
+  }, [isEuGoldCoins, sourceCurrency, targetCurrency, autoOptimalTargetCurrency, changeSettings])
 
   const [challenges, setChallenges] = useState([])
-  const [localChallenges, setLocalChallenges] = useState([])
-  const localChallengesRef = useRef([])
-  useEffect(() => {
-    localChallengesRef.current = localChallenges
-  }, [localChallenges])
-  const [localChallengeSlotSlug, setLocalChallengeSlotSlug] = useState('')
-  const [localChallengeTargetMulti, setLocalChallengeTargetMulti] = useState('10')
-  const [localChallengeMinBetUsd, setLocalChallengeMinBetUsd] = useState('0.10')
-  const [localChallengeExpanded, setLocalChallengeExpanded] = useState(false)
-  const [localChallengeSlotSearch, setLocalChallengeSlotSearch] = useState('')
-  const [opsSectionsOpen, setOpsSectionsOpen] = useState({
-    presets: false,
-    local: false,
-    runtime: false,
-  })
-  const [challengeSearch, setChallengeSearch] = useState('')
-  const [challengeSort, setChallengeSort] = useState('prize-desc')
   const [difficultyByChallengeId, setDifficultyByChallengeId] = useState({})
   const [difficultyLoadingIds, setDifficultyLoadingIds] = useState(() => new Set())
   const difficultyByChallengeIdRef = useRef({})
   useEffect(() => {
     difficultyByChallengeIdRef.current = difficultyByChallengeId
   }, [difficultyByChallengeId])
-  /** Pro Challenge: nächste Queue-Zielwährung — '' = Auto (Sortierung / Probes). */
-  const [manualTargetCurrencyByChallengeId, setManualTargetCurrencyByChallengeId] = useState({})
   const [queue, setQueue] = useState([])
-  const foundScrollRef = useRef(null)
   const queueRef = useRef([])
   useEffect(() => {
     queueRef.current = queue
@@ -833,26 +696,14 @@ export default function AutoChallengeHunter({
     setSessionBestMultiBySlot({ ...sessionBestMultiBySlotRef.current })
   }, [])
   const [sessionNetSeriesVersion, setSessionNetSeriesVersion] = useState(0)
-  const [sessionChartDomainKey, setSessionChartDomainKey] = useState(0)
   const [sessionNetSpinCount, setSessionNetSpinCount] = useState(0)
   const sessionNetChartFlushTimerRef = useRef(null)
   const sessionNetSeriesSnapshot = useMemo(
     () => sessionNetBufferRef.current.toChartSeries(),
     [sessionNetSeriesVersion]
   )
-  const sessionChartBetRange = useMemo(() => {
-    const total = sessionNetSpinCount
-    const window = sessionNetBufferRef.current.pointCount
-    if (total <= 0) return { start: 1, end: 0 }
-    if (window <= 0 || total <= window) return { start: 1, end: total }
-    return { start: total - window + 1, end: total }
-  }, [sessionNetSpinCount, sessionNetSeriesVersion])
   /** Höchster getroffener Multiplikator pro Slot-Slug (persistiert). */
   const [bestMultiBySlot, setBestMultiBySlot] = useState(() => loadBestMultiMap())
-
-  useEffect(() => {
-    setChallengeHubResourceMode(Boolean(resourceMode))
-  }, [resourceMode])
 
   useEffect(() => {
     if (typeof onHubStatsChange !== 'function') return
@@ -867,6 +718,7 @@ export default function AutoChallengeHunter({
       source: 'casino',
       queued: queue.length,
       running,
+      armed: auto,
       failed,
       completed,
       bestMulti,
@@ -874,7 +726,7 @@ export default function AutoChallengeHunter({
       betsPerSec: Number(sessionBetsPerSec) || 0,
       ts: Date.now(),
     })
-  }, [queue.length, activeRuns, bestMultiBySlot, totalSessionStats.profit, sessionBetsPerSec, onHubStatsChange])
+  }, [queue.length, activeRuns, auto, bestMultiBySlot, totalSessionStats.profit, sessionBetsPerSec, onHubStatsChange])
 
   const setBestMultiBySlotRef = useRef(setBestMultiBySlot)
   setBestMultiBySlotRef.current = setBestMultiBySlot
@@ -886,13 +738,6 @@ export default function AutoChallengeHunter({
   const runBestMultiSyncRef = useRef({})
   /** Memoized measured ranking from first probe pass: [{ tCurr, usdAt }] sorted by real effective USD. */
   const challengeProbeRankingRef = useRef(loadProbeRankingMap())
-  /** Nach Persist der Overall-Bet-ID: UI/Konsole neu lesen. */
-  const [hunterStorageTick, setHunterStorageTick] = useState(0)
-  const bumpHunterStorageRef = useRef(() => {})
-  useEffect(() => {
-    bumpHunterStorageRef.current = () => setHunterStorageTick((t) => t + 1)
-  }, [])
-
   useEffect(() => {
     const next = {}
     for (const run of Object.values(activeRuns)) {
@@ -911,7 +756,7 @@ export default function AutoChallengeHunter({
 
   useEffect(() => {
     const hasRunningChallenges =
-      huntEnabled ||
+      auto ||
       queue.length > 0 ||
       Object.values(activeRuns).some((run) => run?.status === 'running')
     try {
@@ -930,9 +775,9 @@ export default function AutoChallengeHunter({
         )
       } catch (_) {}
     }
-  }, [huntEnabled, queue, activeRuns])
+  }, [auto, queue, activeRuns])
 
-  const maxParallelClamped = Math.min(CHALLENGE_PARALLEL_SLIDER_MAX, Math.max(1, maxParallel))
+  const maxParallelClamped = Math.min(CHALLENGE_PARALLEL_SLIDER_MAX, Math.max(1, settings.maxParallel))
 
   const runnersRef = useRef({})
   /** Schutz gegen doppelte Verbuchung desselben Rounds innerhalb eines Runs (z. B. Retry/Timing-Rennen). */
@@ -1112,6 +957,10 @@ export default function AutoChallengeHunter({
     },
     [getNextCurrencySlotIndexForGroup, isEuGoldCoins, resolveChallengeSlugById, sourceCurrency]
   )
+  const sessionTop = useMemo(
+    () => Object.values(sessionBestMultiBySlot).reduce((top, row) => (row.multi > (top?.multi || 0) ? row : top), null),
+    [sessionBestMultiBySlot]
+  )
   const totalStatsRef = useRef(totalSessionStats)
   if (!sessionStatsUiDirtyRef.current) {
     totalSessionStatsRef.current = totalSessionStats
@@ -1193,7 +1042,7 @@ export default function AutoChallengeHunter({
     const sel = window.getSelection?.()
     const anchor = sel?.anchorNode
     const anchorEl = anchor?.nodeType === 1 ? anchor : anchor?.parentElement
-    if (sel && !sel.isCollapsed && anchorEl?.closest?.('.hunter-log')) {
+    if (sel && !sel.isCollapsed && anchorEl?.closest?.('.kit-log')) {
       if (!logFlushTimerRef.current) {
         logFlushTimerRef.current = setTimeout(() => {
           logFlushTimerRef.current = null
@@ -1206,8 +1055,8 @@ export default function AutoChallengeHunter({
     setLogs((prev) => [...buffered.reverse(), ...prev].slice(0, 100))
   }, [])
 
-  const log = useCallback((msg) => {
-    logBufferRef.current.push(`[${new Date().toLocaleTimeString()}] ${msg}`)
+  const log = useCallback((de, en = de) => {
+    logBufferRef.current.push(`${formatClock()}  ${getT()(de, en)}`)
     if (logFlushTimerRef.current) return
     logFlushTimerRef.current = setTimeout(() => {
       logFlushTimerRef.current = null
@@ -1313,50 +1162,18 @@ export default function AutoChallengeHunter({
   }, [flushLogsNow])
 
   useEffect(() => {
-    function normalizePromoQueueRows(detail) {
-      const promoSource = String(detail?.promoSource || 'promotion').trim().toLowerCase()
-      const minBetUsdRaw = Number(detail?.minBetUsd || 0)
-      const minBetUsd = Number.isFinite(minBetUsdRaw) && minBetUsdRaw > 0 ? minBetUsdRaw : 0.09
-      const manual = String(detail?.forcedTargetCurrency || detail?.targetCurrency || '').trim().toLowerCase()
-      const rawGames = Array.isArray(detail?.games) && detail.games.length
-        ? detail.games
-        : detail?.gameSlug
-          ? [detail]
-          : []
-      const rows = []
-      for (const item of rawGames) {
-        const slotSlug = String(item?.gameSlug || item?.slug || '').trim().toLowerCase()
-        if (!slotSlug) continue
-        const gameName = String(item?.gameName || item?.name || slotSlug)
-        const providerId = String(item?.providerId || item?.provider || detail?.providerId || 'stakeEngine')
-        const targetMultiplierRaw = Number(item?.targetMultiplier ?? detail?.targetMultiplier ?? 0)
-        const beatLeader = item?.beatLeader === true || detail?.beatLeader === true
-        const targetMultiplier =
-          Number.isFinite(targetMultiplierRaw) && targetMultiplierRaw > 1
-            ? targetMultiplierRaw
-            : beatLeader
-              ? 1.01
-              : 2
-        const challengeId =
-          String(item?.challengeId || detail?.challengeId || '').trim() ||
-          `promo:${promoSource}:${slotSlug}:${targetMultiplier.toFixed(2)}`
-        rows.push({
-          slotSlug,
-          gameName,
-          providerId,
-          promoSource,
-          targetMultiplier,
-          beatLeader,
-          minBetUsd,
-          challengeId,
-          manual,
-        })
-      }
-      return rows
-    }
-
-    function onExternalPromoQueue(ev) {
-      const rows = normalizePromoQueueRows(ev?.detail || {})
+    return receiveHunts((hunt) => {
+      const rows = hunt.games.map((game) => ({
+        slotSlug: game.gameSlug,
+        gameName: game.gameName,
+        providerId: game.providerId,
+        promoSource: hunt.promoSource,
+        // Ohne Eintrag in der Bestenliste führt schon der erste Gewinn.
+        targetMultiplier: game.targetMultiplier > 1 ? game.targetMultiplier : 1.01,
+        beatLeader: game.beatLeader,
+        minBetUsd: hunt.minBetUsd,
+        challengeId: game.challengeId,
+      }))
       if (!rows.length) return
 
       setChallenges((prev) => {
@@ -1371,8 +1188,9 @@ export default function AutoChallengeHunter({
             targetMultiplier: row.targetMultiplier,
             beatLeader: row.beatLeader === true,
             minBetUsd: row.minBetUsd,
-            award: Math.max(1, row.minBetUsd * 10),
             currency: 'usd',
+            /** Steht nicht in der Liste von Stake und bleibt deshalb beim Neuladen erhalten. */
+            ownEntry: true,
             active: true,
             completedAt: null,
             source: row.promoSource,
@@ -1383,32 +1201,14 @@ export default function AutoChallengeHunter({
         return next
       })
 
-      const addedNames = []
-      setQueue((prev) => {
-        let q = prev
-        const names = []
-        for (const row of rows) {
-          if (q.some((item) => normalizeQueueItem(item).challengeId === row.challengeId)) continue
-          q = [
-            ...q,
-            buildQueueItemForChallenge(
-              row.challengeId,
-              q,
-              row.manual || null,
-              sourceCurrency,
-              row.slotSlug
-            ),
-          ]
-          names.push(
-            row.beatLeader
-              ? `${row.gameName} (>${row.targetMultiplier.toFixed(2)}x)`
-              : `${row.gameName} (${row.targetMultiplier.toFixed(2)}x)`
-          )
-        }
-        addedNames.length = 0
-        addedNames.push(...names)
-        return q
-      })
+      const waiting = new Set(queueRef.current.map((item) => normalizeQueueItem(item).challengeId))
+      const added = rows.filter((row) => !waiting.has(row.challengeId))
+      setQueue((prev) =>
+        added.reduce(
+          (q, row) => [...q, buildQueueItemForChallenge(row.challengeId, q, null, sourceCurrency, row.slotSlug)],
+          prev
+        )
+      )
 
       for (const row of rows) {
         processedIdsRef.current.add(row.challengeId)
@@ -1421,33 +1221,12 @@ export default function AutoChallengeHunter({
       } catch {
         // ignore discovery sync errors
       }
-      setAutoStart(false)
-      setLastRefresh(Date.now())
-      if (addedNames.length === 1) log(`Promo queued: ${addedNames[0]}`)
-      else if (addedNames.length > 1) log(`Promo hunt all: ${addedNames.length} slots — ${addedNames.join(', ')}`)
-      else if (rows.length === 1) log(`Promo already queued: ${rows[0].gameName} (${rows[0].targetMultiplier.toFixed(2)}x)`)
-      else log(`Promo hunt all: ${rows.length} already queued`)
-    }
-
-    window.addEventListener('challenge-hunt-queue-add', onExternalPromoQueue)
-    return () => window.removeEventListener('challenge-hunt-queue-add', onExternalPromoQueue)
+      const names = added.map((row) => `${row.gameName} (${row.beatLeader ? '>' : ''}${formatTarget(row.targetMultiplier)})`)
+      log(...(names.length > 0
+        ? [`Aus den Aktionen eingereiht: ${names.join(', ')}`, `Queued from the promotions: ${names.join(', ')}`]
+        : ['Die Slots dieser Aktion warten schon.', 'The slots of this promotion are already queued.']))
+    })
   }, [log, buildQueueItemForChallenge, sourceCurrency])
-
-  const hunterConsoleSnapshotRef = useRef('')
-  useEffect(() => {
-    if (!LOG_HUNTER_BEST_TO_CONSOLE) return
-    const rows = buildHunterBestConsoleSnapshot(bestMultiBySlot, activeRuns)
-    const key = JSON.stringify(rows)
-    if (key === hunterConsoleSnapshotRef.current) return
-    hunterConsoleSnapshotRef.current = key
-    console.log(
-      '%c[Hunter] Best Multi / Bet-IDs',
-      'color:#39d98a;font-weight:bold',
-      '— betIdOverall = lifetime (slot) · betIdRun = this run · houseBets only'
-    )
-    if (rows.length) console.table(rows)
-    else console.log('[Hunter] (no best× or bet ID rows yet)')
-  }, [bestMultiBySlot, activeRuns, hunterStorageTick])
 
   useEffect(() => {
     return attachHunterHouseBetCoordinator({
@@ -1465,7 +1244,6 @@ export default function AutoChallengeHunter({
         runBestMultiSyncRef,
         houseBetDeferredUiTimersRef,
         bestMultiBySlotRef,
-        bumpHunterStorageRef,
         setActiveRuns,
         setBestMultiBySlotRef,
         applyHouseBetKpiWinDeltaRef,
@@ -1477,305 +1255,101 @@ export default function AutoChallengeHunter({
     })
   }, [accessToken, log])
 
-  const applyFilters = useCallback((partial) => {
-    const n = pickHunterFilters(partial)
-    setMinMinBet(n.minMinBet)
-    setMaxMinBet(n.maxMinBet)
-    setMinPrizeUsd(n.minPrizeUsd)
-    setSourceCurrency(n.sourceCurrency)
-    setTargetCurrency(n.targetCurrency)
-    setMaxParallel(n.maxParallel)
-    setStopLoss(n.stopLoss)
-    setStopProfit(n.stopProfit)
-    setStopLossStr(usdLimitToInputStr(n.stopLoss))
-    setStopProfitStr(usdLimitToInputStr(n.stopProfit))
-    setAutoOptimalTargetCurrency(n.autoOptimalTargetCurrency)
-  }, [])
+  const savePreset = (name) => {
+    const existing = userPresets.find((p) => p.name.toLowerCase() === name.toLowerCase())
+    const entry = { ...settings, id: existing?.id || crypto.randomUUID(), name }
+    const next = [...userPresets.filter((p) => p.id !== entry.id), entry]
+    persistUserPresets(next)
+    setUserPresets(next)
+  }
 
-  const restoreDefaultFilters = useCallback(() => {
-    applyFilters(DEFAULT_HUNTER_FILTERS)
-    setPresetSelectValue('')
-    log('Filters reset to defaults (saved).')
-  }, [applyFilters, log])
-
-  const loadPresetById = useCallback(
-    (id) => {
-      if (!id) return
-      const user = userPresets.find((p) => p.id === id)
-      if (user) {
-        applyFilters(user)
-        log(`Preset loaded: ${user.name}`)
-      }
-    },
-    [applyFilters, userPresets, log]
-  )
-
-  const saveCurrentPreset = useCallback(() => {
-    const name = presetNameDraft.trim()
-    if (!name) {
-      log('Please enter a name for the preset.')
-      return
-    }
-    const raw = {
-      minMinBet,
-      maxMinBet,
-      minPrizeUsd,
-      sourceCurrency,
-      targetCurrency,
-      maxParallel: maxParallelClamped,
-      stopLoss,
-      stopProfit,
-      autoOptimalTargetCurrency,
-    }
-    const nameLower = name.toLowerCase()
-    const existing = userPresets.find((p) => p.name.toLowerCase() === nameLower)
-    const id = existing?.id || crypto.randomUUID()
-    const entry = { id, name, ...pickHunterFilters(raw) }
-    setUserPresets((prev) => {
-      const next = [...prev.filter((p) => p.id !== id), entry]
-      persistUserPresets(next)
-      return next
-    })
-    setPresetSelectValue(id)
-    log(`Preset saved: ${name}`)
-  }, [
-    presetNameDraft,
-    minMinBet,
-    maxMinBet,
-    minPrizeUsd,
-    sourceCurrency,
-    targetCurrency,
-    maxParallelClamped,
-    stopLoss,
-    stopProfit,
-    autoOptimalTargetCurrency,
-    userPresets,
-    log,
-  ])
-
-  const deleteSelectedUserPreset = useCallback(() => {
-    if (!presetSelectValue) return
-    const isUser = userPresets.some((p) => p.id === presetSelectValue)
-    if (!isUser) {
-      log('Only saved presets can be deleted.')
-      return
-    }
-    setUserPresets((prev) => {
-      const next = prev.filter((p) => p.id !== presetSelectValue)
-      persistUserPresets(next)
-      return next
-    })
-    setPresetSelectValue('')
-    log('Preset deleted.')
-  }, [presetSelectValue, userPresets, log])
-
-  useEffect(() => {
-    saveHunterFilters({
-      minMinBet,
-      maxMinBet,
-      minPrizeUsd,
-      sourceCurrency,
-      targetCurrency,
-      maxParallel: Math.min(CHALLENGE_PARALLEL_SLIDER_MAX, Math.max(1, maxParallel)),
-      stopLoss,
-      stopProfit,
-      autoOptimalTargetCurrency,
-    })
-  }, [
-    minMinBet,
-    maxMinBet,
-    minPrizeUsd,
-    sourceCurrency,
-    targetCurrency,
-    maxParallel,
-    stopLoss,
-    stopProfit,
-    autoOptimalTargetCurrency,
-  ])
+  const deletePreset = (id) => {
+    const next = userPresets.filter((p) => p.id !== id)
+    persistUserPresets(next)
+    setUserPresets(next)
+  }
 
   const refreshChallenges = useCallback(async () => {
     if (!accessToken) return
+    setLoading(true)
+    setLoadError('')
     try {
-      log('Loading challenges & rates...')
-      
-      // Rates laden für Umrechnungen
       const newRates = await fetchCurrencyRates(accessToken)
       setRates(newRates)
 
       const scanResult = await fetchChallengeListMerged(accessToken)
-      const all = scanResult.challenges || []
-      const apiTotal = scanResult.totalCount || 0
-      
-      // Duplikate entfernen (durch Pagination Überschneidung möglich)
-      const unique = []
-      const seen = new Set()
-      for (const c of all) {
-        if (!seen.has(c.id)) {
-          seen.add(c.id)
-          unique.push(normalizeChallengeRow(c))
-        }
-      }
-
-      const localOnly = localChallengesRef.current || []
-      const merged = [...localOnly, ...unique.filter((c) => !localOnly.some((l) => String(l.id) === String(c.id)))]
-      if (scanResult.truncated && apiTotal > unique.length) {
-        log(
-          `${unique.length} Stake challenges loaded (${apiTotal} total on Stake — Stake API offset limit, multi-sort merge).`
-        )
-      } else {
-        log(`${unique.length} Stake challenges found (${localOnly.length} local).`)
-      }
-      setChallenges(merged)
+      // Seiten können sich überschneiden
+      const unique = [...new Map((scanResult.challenges || []).map((c) => [c.id, normalizeChallengeRow(c)])).values()]
+      log(`${unique.length} Challenges geladen`, `${unique.length} challenges loaded`)
+      const listed = new Set(unique.map((c) => c.id))
+      setChallenges((prev) => [...prev.filter((c) => c.ownEntry && !listed.has(c.id)), ...unique])
       setLastRefresh(Date.now())
+
+      // Abgebrochene Läufe bekommen beim nächsten Laden einen neuen Versuch.
+      for (const run of Object.values(activeRunsRef.current)) {
+        if (run?.status === 'failed') processedIdsRef.current.delete(run.challengeId)
+      }
 
       // Neue Slots/Provider automatisch hinzufügen (Session-only)
       const slotsSnapshot = webSlotsRef.current || []
       const knownSlugs = new Set(slotsSnapshot.map((s) => s.slug))
       const addedSlots = addDiscoveredFromChallenges(unique, knownSlugs)
       if (addedSlots.length > 0) {
-        log(`${addedSlots.length} new slots/providers discovered: ${addedSlots.map(s => s.name).join(', ')}`)
+        log(`${addedSlots.length} neue Slots gefunden: ${addedSlots.map((s) => s.name).join(', ')}`, `${addedSlots.length} new slots found: ${addedSlots.map((s) => s.name).join(', ')}`)
         onDiscoveredSlotsRef.current?.(addedSlots)
       }
 
-      // Kombiniere vorhandene Slots mit neu entdeckten für diese Runde
-      const currentSlots = [...slotsSnapshot, ...addedSlots]
-
-      let addedCount = 0
-      for (const c of merged) {
-        if (processedIdsRef.current.has(c.id)) continue
-        if (dismissedChallengeIdsRef.current.has(c.id)) continue
-        if (
-          Object.values(activeRunsRef.current).some(
-            (r) => r.challengeId === c.id && r.status === 'running'
-          )
-        )
-          continue
-        
-        const minBet = c.minBetUsd || 0
-        const prizeUsd = getPrizeUsd(c, newRates)
-        const isMinBetOk = minBet >= minMinBet && minBet <= maxMinBet
-        const isPrizeOk = (prizeUsd || 0) >= minPrizeUsd
-        
-        const cSlug = c.gameSlug || c.game?.slug
-        const cName = c.gameName || c.game?.name || cSlug
-        // Nutze currentSlots statt webSlots (Prop)
-        let slot = currentSlots.find((s) => s.slug === cSlug)
-        if (!slot) {
-          slot = { slug: cSlug, name: cName || cSlug, id: cSlug }
-        }
-
-        // isSlotOk ist immer true, da wir Fallback haben. 
-        // WICHTIG: Wenn wir 100% Logik wollen, sollten wir prüfen, ob wir ihn spielen KÖNNEN.
-        // Aber die Anforderung war "Availability Logic: Enforced 'Available' status... defaults to simulation".
-        // Also ist eligible = true korrekt.
-        
-        const eligible =
-          isMinBetOk && isPrizeOk && !c.completedAt && c.active !== false
-
-        if (eligible) {
-          let queuedNow = false
-          const srcKey = String(sourceCurrency || 'usd').toLowerCase()
-          setQueue((q) => {
-            const hasSameSlotInQueue = q.some((item) => {
-              const n = normalizeQueueItem(item)
-              const qSource = String(n.sourceCurrency || srcKey).toLowerCase()
-              if (qSource !== srcKey) return false
-              const qSlug = String(n.slotSlug || resolveChallengeSlugById(n.challengeId)).toLowerCase()
-              return Boolean(cSlug) && qSlug === cSlug
-            })
-            const hasSameSlotRunning = Object.values(activeRunsRef.current || {}).some((run) => {
-              if (!run || run.status !== 'running') return false
-              const runSource = String(run.runSourceCurrency || srcKey).toLowerCase()
-              if (runSource !== srcKey) return false
-              return String(run.slotSlug || '').toLowerCase() === String(cSlug || '').toLowerCase()
-            })
-            if (hasSameSlotInQueue || hasSameSlotRunning) return q
-            queuedNow = true
-            return [...q, buildQueueItemForChallenge(c.id, q, null, sourceCurrency, cSlug)]
-          })
-          if (queuedNow) {
-            log(`New challenge: ${cName} (${c.minBetUsd}$)`)
-            processedIdsRef.current.add(c.id)
-            addedCount++
-          }
-        } else {
-          if (c.completedAt || c.active === false) processedIdsRef.current.add(c.id)
-        }
-      }
-      
-      if (addedCount > 0) log(`${addedCount} challenges added to queue.`)
-
     } catch (err) {
-      log(`Load error: ${err.message}`)
+      setLoadError(err.message)
+      log(`Laden fehlgeschlagen: ${err.message}`, `Loading failed: ${err.message}`)
+    } finally {
+      setLoading(false)
     }
-  }, [accessToken, minMinBet, maxMinBet, minPrizeUsd, log, buildQueueItemForChallenge, sourceCurrency])
+  }, [accessToken, log])
 
-  const createLocalChallenge = useCallback(() => {
-    const slotSlug = String(localChallengeSlotSlug || '').trim().toLowerCase()
-    if (!slotSlug) {
-      log('Local challenge: please select a game first.')
-      return
-    }
-    const slot = (webSlotsRef.current || []).find((s) => String(s?.slug || '').toLowerCase() === slotSlug)
-    if (!slot) {
-      log(`Local challenge: slot not found (${slotSlug}).`)
-      return
-    }
-    const targetMultiplierRaw = Number(localChallengeTargetMulti)
-    const minBetUsdRaw = Number(localChallengeMinBetUsd)
-    const targetMultiplier = Number.isFinite(targetMultiplierRaw) && targetMultiplierRaw > 1 ? targetMultiplierRaw : 10
-    const minBetUsd = Number.isFinite(minBetUsdRaw) && minBetUsdRaw > 0 ? minBetUsdRaw : 0.1
-    const challengeId = `local:${slotSlug}:${targetMultiplier.toFixed(2)}:${Date.now()}`
-    const localChallenge = {
-      id: challengeId,
-      title: `${slot.name || slotSlug} (local)`,
-      gameSlug: slotSlug,
-      gameName: slot.name || slotSlug,
-      game: { slug: slotSlug, name: slot.name || slotSlug, providerId: slot.providerId || 'stakeEngine' },
-      targetMultiplier,
-      minBetUsd,
+  const createOwnChallenge = ({ slug, target, stake }) => {
+    const slot = webSlots.find((s) => s.slug === slug)
+    if (!slot) return
+    const name = slot.name || slug
+    const challenge = {
+      id: `local:${slug}:${target.toFixed(2)}:${Date.now()}`,
+      gameSlug: slug,
+      gameName: name,
+      game: { slug, name, providerId: slot.providerId || 'stakeEngine' },
+      targetMultiplier: target,
+      minBetUsd: stake,
       award: 0,
       currency: 'usd',
       active: true,
       completedAt: null,
       source: 'local',
       createdAt: new Date().toISOString(),
-      _isLocalChallenge: true,
+      ownEntry: true,
     }
-    setLocalChallenges((prev) => [localChallenge, ...prev])
-    setChallenges((prev) => [localChallenge, ...prev.filter((c) => String(c?.id || '') !== challengeId)])
-    dismissedChallengeIdsRef.current.delete(challengeId)
-    processedIdsRef.current.add(challengeId)
-    setQueue((q) => [...q, buildQueueItemForChallenge(challengeId, q, null, sourceCurrency, slotSlug)])
-    log(`Local challenge created: ${slot.name || slotSlug} (${targetMultiplier.toFixed(2)}x, min $${minBetUsd.toFixed(2)})`)
-  }, [
-    localChallengeSlotSlug,
-    localChallengeTargetMulti,
-    localChallengeMinBetUsd,
-    buildQueueItemForChallenge,
-    sourceCurrency,
-    log,
-  ])
+    setChallenges((prev) => [challenge, ...prev])
+    addToQueue([challenge])
+    log(`Eigene Challenge eingereiht: ${name}, Ziel ${formatTarget(target)}, ab ${formatUsd(stake)}`, `Own challenge queued: ${name}, target ${formatTarget(target)}, from ${formatUsd(stake)}`)
+  }
 
   useEffect(() => {
-    if (!huntEnabled) return
-    requestNotificationPermission() // Berechtigung anfragen beim Aktivieren
+    if (!auto) return
+    requestNotificationPermission()
     refreshChallenges()
     const interval = setInterval(refreshChallenges, REFRESH_INTERVAL_MS)
     return () => clearInterval(interval)
-  }, [huntEnabled, refreshChallenges])
+  }, [auto, refreshChallenges])
 
-  useEffect(() => {
-    if (!autoStart) return
-    requestNotificationPermission() // Berechtigung anfragen beim Auto-Start
-    if (queue.length > 0) return
-    const hasRunning = Object.values(activeRuns).some((run) => run?.status === 'running')
-    if (hasRunning) return
-    processedIdsRef.current.clear()
-    refreshChallenges()
-  }, [autoStart, queue.length, activeRuns, refreshChallenges])
+  const addToQueue = (list) => {
+    for (const c of list) {
+      dismissedChallengeIdsRef.current.delete(c.id)
+      processedIdsRef.current.add(c.id)
+    }
+    setQueue((prev) =>
+      list.reduce((q, c) => [...q, buildQueueItemForChallenge(c.id, q, null, sourceCurrency, String(c.gameSlug || c.game?.slug || '').toLowerCase())], prev)
+    )
+  }
 
-  const getPrizeUsd = (c, currentRates = rates) => {
+  const getPrizeUsd = useCallback((c, currentRates = rates) => {
     if (c.award == null) return 0
     const award = Number(c.award)
     if (!Number.isFinite(award) || award <= 0) return 0
@@ -1784,10 +1358,10 @@ export default function AutoChallengeHunter({
     const rate = getRateForCurrency(currentRates, currency)
     if (!rate) return 0
     return award * rate
-  }
+  }, [rates])
 
   /** Anzeige Gewinn/Preis der Challenge: USD-Näherung + optional Betrag in Spiel-Währung */
-  const formatChallengePrize = (c) => {
+  const formatChallengePrize = useCallback((c) => {
     if (c.award == null || !(Number(c.award) > 0)) return { main: '—', hint: null }
     const usd = getPrizeUsd(c)
     const cur = (c.currency || 'usd').toLowerCase()
@@ -1800,30 +1374,15 @@ export default function AutoChallengeHunter({
     if (!(usd > 0)) {
       return { main: native || String(c.award), hint: null }
     }
-    const main = `~$${usd.toFixed(2)}`
+    const main = formatUsd(usd)
     const hint = cur !== 'usd' && cur !== 'usdc' && cur !== 'usdt' ? native : null
     return { main, hint }
-  }
+  }, [getPrizeUsd])
 
-  const formatPrize = (c) => formatChallengePrize(c).main
-
-  const getChallengeMeta = useCallback((c) => {
+  const isEligible = useCallback((c) => {
     const minBet = c.minBetUsd || 0
-    const prizeUsd = getPrizeUsd(c, rates)
-    const isMinBetOk = minBet >= minMinBet && minBet <= maxMinBet
-    const isPrizeOk = (prizeUsd || 0) >= minPrizeUsd
-    const slots = webSlotsRef.current || []
-    const slug = c.gameSlug || c.game?.slug
-    const displayName = c.gameName || c.game?.name || slug
-    let slot = slots.find((s) => s.slug === slug)
-    if (!slot) {
-      slot = { slug, name: displayName || slug, id: slug }
-    }
-    const isSlotOk = true
-    const eligible =
-      isMinBetOk && isPrizeOk && isSlotOk && !c.completedAt && c.active !== false
-    return { minBet, prizeUsd, isMinBetOk, isPrizeOk, slot, isSlotOk, eligible }
-  }, [minMinBet, maxMinBet, minPrizeUsd, rates])
+    return !c.completedAt && c.active !== false && minBet >= minMinBet && minBet <= maxMinBet && getPrizeUsd(c) >= minPrizeUsd
+  }, [minMinBet, maxMinBet, minPrizeUsd, getPrizeUsd])
 
   const activeRunList = useMemo(() => {
     return Object.entries(activeRuns).map(([id, run]) => ({ id, ...run }))
@@ -1838,14 +1397,6 @@ export default function AutoChallengeHunter({
     }
     return map
   }, [activeRuns])
-  const finishedCountByChallengeId = useMemo(() => {
-    const map = {}
-    for (const run of Object.values(activeRuns)) {
-      if (!run?.challengeId || run?.status === 'running') continue
-      map[run.challengeId] = (map[run.challengeId] || 0) + 1
-    }
-    return map
-  }, [activeRuns])
   const queueCountByChallengeId = useMemo(() => {
     const map = {}
     for (const item of queue) {
@@ -1855,43 +1406,32 @@ export default function AutoChallengeHunter({
     return map
   }, [queue])
 
-  const netUsd = totalSessionStats.profit
-
   const hasAnythingToStop =
-    runningCount > 0 || queue.length > 0 || huntEnabled || autoStart
+    runningCount > 0 || queue.length > 0 || auto
 
-  const eligibleChallenges = useMemo(() => {
-    return challenges.filter((c) => {
-      const meta = getChallengeMeta(c)
-      return meta.eligible
+  const eligibleChallenges = useMemo(() => challenges.filter(isEligible), [challenges, isEligible])
+  const nextForQueue = () =>
+    pickForQueue({
+      challenges: eligibleChallenges,
+      queue: queue.map(normalizeQueueItem),
+      runs: Object.values(activeRunsRef.current),
+      processed: processedIdsRef.current,
+      dismissed: dismissedChallengeIdsRef.current,
+      source: sourceCurrency,
     })
-  }, [challenges, getChallengeMeta])
 
   useEffect(() => {
-    if (!huntEnabled || !autoStart || queue.length === 0) return
-    if (runningCount >= maxParallelClamped) return
+    if (!auto || queue.length === 0 || runningCount >= maxParallelClamped) return
     const nextId = queue[0]
     setQueue(q => q.slice(1))
     startChallengeRun(nextId)
-  }, [huntEnabled, autoStart, queue, runningCount, maxParallelClamped])
+  }, [auto, queue, runningCount, maxParallelClamped])
 
   useEffect(() => {
-    if (!huntEnabled || !autoStart) return
-    if (queue.length > 0) return
-    if (runningCount >= maxParallelClamped) return
-    const toQueue = eligibleChallenges
-      .map((c) => c.id)
-      .filter(
-        (id) =>
-          !processedIdsRef.current.has(id) && !dismissedChallengeIdsRef.current.has(id)
-      )
-    if (toQueue.length === 0) return
-    setQueue((q) => [
-      ...q,
-      ...toQueue.map((id) => buildQueueItemForChallenge(id, q)),
-    ])
-    toQueue.forEach((id) => processedIdsRef.current.add(id))
-  }, [huntEnabled, autoStart, queue.length, runningCount, maxParallelClamped, eligibleChallenges, buildQueueItemForChallenge])
+    if (!auto) return
+    const list = nextForQueue()
+    if (list.length > 0) addToQueue(list)
+  }, [auto, queue.length, runningCount, eligibleChallenges])
 
   const startChallengeRun = async (queueItemRaw) => {
     const qItem = normalizeQueueItem(queueItemRaw)
@@ -1901,15 +1441,10 @@ export default function AutoChallengeHunter({
       currencySlotIndex,
       forcedTargetCurrency: forcedRaw,
       sourceCurrency: queuedSourceRaw,
-      stakeRgsSeedResetEvery: queuedSeedEvery,
     } = qItem
-    const initialStakeRgsSeedResetEvery = Math.max(
-      0,
-      Math.min(100000, parseInt(String(queuedSeedEvery ?? 0), 10) || 0)
-    )
     const challenge = challenges.find((c) => c.id === challengeId)
     if (!challenge) {
-      log(`Challenge ${challengeId} not found anymore.`)
+      log('Eine Challenge aus der Warteschlange gibt es nicht mehr.', 'A queued challenge no longer exists.')
       return
     }
 
@@ -1950,7 +1485,9 @@ export default function AutoChallengeHunter({
     }
     let forced = (forcedRaw || '').trim().toLowerCase()
     if (!isEuGoldCoins && isEuGoldCoinCode(forced)) forced = ''
-    runnersRef.current[runId] = { stop: false }
+    // Eigene Referenz: „Entfernen“ und „Zurücksetzen“ nehmen den Eintrag aus der Liste, der Lauf muss trotzdem enden.
+    const runner = { stop: false }
+    runnersRef.current[runId] = runner
     runBestMultiSyncRef.current[runId] = 0
     const newRunCard = {
       challengeId,
@@ -1970,7 +1507,6 @@ export default function AutoChallengeHunter({
       providerId: slot.providerId || 'stakeEngine',
       bestMultiRun: 0,
       bestBetId: null,
-      stakeRgsSeedResetEvery: initialStakeRgsSeedResetEvery,
       targetMultiplier: challenge.targetMultiplier,
       prizeDisplay: prizeParts.main,
       prizeHint: prizeParts.hint,
@@ -1981,11 +1517,7 @@ export default function AutoChallengeHunter({
     // Ref first + immediate flush — otherwise a dirty 400ms flush can overwrite React and drop this card.
     upsertActiveRunInRef(runId, newRunCard, { immediate: true })
 
-    const copyLabel = currencySlotIndex > 0 ? ` (Copy #${currencySlotIndex + 1})` : ''
-    const manualCurrLabel = forced ? ` · ${forced.toUpperCase()} (manual)` : ''
-    log(
-      `Starting challenge: ${gName}${copyLabel}${manualCurrLabel} (target: ${beatLeader ? '>' : ''}${challenge.targetMultiplier}x)`
-    )
+    log(`${gName}: Start, Ziel ${beatLeader ? '>' : ''}${formatTarget(targetM)}${forced ? `, ${forced.toUpperCase()}` : ''}`, `${gName}: start, target ${beatLeader ? '>' : ''}${formatTarget(targetM)}${forced ? `, ${forced.toUpperCase()}` : ''}`)
     notifyChallengeStart(gName || gSlug, challenge.targetMultiplier)
 
     try {
@@ -2028,27 +1560,19 @@ export default function AutoChallengeHunter({
         tCurr = coin
         sCurr = coin
         rate = getRateForCurrency(rates, coin) || 1
-        log(`Session (EU): ${coin.toUpperCase()}…`)
         session = await startHunterSession(coin, coin)
         noteSessionFairnessId(session)
         const computed = computeBetFromMinBetAndSession(session, coin, rate, minBetUsd)
         betAmount = computed.betAmount
-        log(
-          `EU: effective stake ~$${computed.usdAt.toFixed(2)} · challenge min bet (USD): $${minBetUsd}`
-        )
       } else if (forced) {
         const r = getRateForCurrency(rates, forced)
         if (!r) throw new Error(`No rate for ${forced.toUpperCase()}`)
         tCurr = forced
         rate = r
-        log(`Session with manual target currency: ${sCurr.toUpperCase()} → ${forced.toUpperCase()}…`)
         session = await startHunterSession(sCurr, forced)
         noteSessionFairnessId(session)
         const computed = computeBetFromMinBetAndSession(session, forced, r, minBetUsd)
         betAmount = computed.betAmount
-        log(
-          `Manual: effective stake ~$${computed.usdAt.toFixed(2)} USD · challenge min bet (Stake, USD): $${minBetUsd}`
-        )
       } else if (autoOptimalTargetCurrency) {
         const allowed = getAllowedTargetCurrenciesForSlot(providerId)
         const probeAllowed = getProbeTargetCurrencies(allowed).filter((c) => {
@@ -2077,7 +1601,7 @@ export default function AutoChallengeHunter({
         // Fehlende FX-Rates: Kandidaten fallen in sortTargetCandidatesForProbe raus — Rates nachladen, bis alle Probe-Pool-Fiats Kurse haben (oder Refresh scheitert).
         if (ordered.length < probePool.length && probePool.length > 1) {
           try {
-            log('Probe rates incomplete — refreshing FX for target-currency probe…')
+            log('Es fehlen Wechselkurse, sie werden neu geladen.', 'Exchange rates are missing, reloading them.')
             const freshRates = await fetchCurrencyRates(accessToken, { force: true })
             if (freshRates && typeof freshRates === 'object') {
               const mergedRates = { ...(probeRates || {}), ...freshRates }
@@ -2089,7 +1613,7 @@ export default function AutoChallengeHunter({
                   : ordered
             }
           } catch (rateErr) {
-            log(`FX refresh for probe failed: ${String(rateErr?.message || rateErr)}`)
+            log(`Wechselkurse nicht geladen: ${String(rateErr?.message || rateErr)}`, `Exchange rates not loaded: ${String(rateErr?.message || rateErr)}`)
           }
         }
 
@@ -2102,11 +1626,12 @@ export default function AutoChallengeHunter({
             if (i > 0) {
               await new Promise((res) => setTimeout(res, SESSION_PROBE_DELAY_MS))
             }
+            if (runner.stop) break
             const cand = ordered[i]
             const r = getRateForCurrency(probeRates, cand)
             if (!r) continue
             try {
-              log(`Session-Probe: ${sCurr.toUpperCase()} -> ${cand.toUpperCase()}…`)
+              log(`${gName}: prüfe ${cand.toUpperCase()} (${i + 1} von ${probeLimit})`, `${gName}: checking ${cand.toUpperCase()} (${i + 1} of ${probeLimit})`)
               const sess = await startHunterSession(sCurr, cand)
               const { betAmount: ba, usdAt } = computeBetFromMinBetAndSession(sess, cand, r, minBetUsd)
               measuredProbes.push({ tCurr: cand, usdAt })
@@ -2114,7 +1639,7 @@ export default function AutoChallengeHunter({
                 bestProbe = { session: sess, tCurr: cand, rate: r, betAmount: ba, usdAt }
               }
             } catch (e) {
-              log(`Probe ${cand.toUpperCase()}: ${e?.message || e}`)
+              log(`${gName}: ${cand.toUpperCase()} geht nicht: ${e?.message || e}`, `${gName}: ${cand.toUpperCase()} does not work: ${e?.message || e}`)
             }
           }
 
@@ -2134,11 +1659,8 @@ export default function AutoChallengeHunter({
             }
             tCurr = bestProbe.tCurr
             rate = bestProbe.rate
-            log(
-              `Auto target currency (bet levels): ${tCurr.toUpperCase()} — effective stake ~$${bestProbe.usdAt.toFixed(2)} USD · challenge min (Stake, USD): $${minBetUsd}`
-            )
+            log(`${gName}: ${tCurr.toUpperCase()} ist am günstigsten, ${formatUsd(bestProbe.usdAt)} je Spin`, `${gName}: ${tCurr.toUpperCase()} is the cheapest, ${formatUsd(bestProbe.usdAt)} per spin`)
             if (probeLimit > 1) {
-              log(`  (${probeLimit} probes; picked: lowest effective USD bet)`)
             }
             /**
              * Wichtig: Jede Probe ruft startSession auf — beim Anbieter (z. B. Hacksaw) ist oft nur die
@@ -2147,14 +1669,10 @@ export default function AutoChallengeHunter({
              */
             if (probeLimit > 1) {
               await new Promise((res) => setTimeout(res, SESSION_PROBE_DELAY_MS))
-              log(`Restarting session for ${tCurr.toUpperCase()} after probes (valid for spins)…`)
               session = await startHunterSession(sCurr, tCurr)
               noteSessionFairnessId(session)
               const recomputed = computeBetFromMinBetAndSession(session, tCurr, rate, minBetUsd)
               betAmount = recomputed.betAmount
-              log(
-                `Stake after fresh session: ${formatAmount(betAmount, tCurr)} ${tCurr.toUpperCase()} (≈ $${recomputed.usdAt.toFixed(2)} USD)`
-              )
             } else {
               session = bestProbe.session
               noteSessionFairnessId(session)
@@ -2169,16 +1687,17 @@ export default function AutoChallengeHunter({
             const measuredProbes = []
             for (let i = 0; i < ordered.length; i++) {
               if (i > 0) await new Promise((res) => setTimeout(res, SESSION_PROBE_DELAY_MS))
+              if (runner.stop) break
               const candProbe = ordered[i]
               const rProbe = getRateForCurrency(probeRates, candProbe)
               if (!rProbe) continue
               try {
-                log(`Session probe (copy): ${sCurr.toUpperCase()} -> ${candProbe.toUpperCase()}…`)
+                log(`${gName}: prüfe ${candProbe.toUpperCase()} (${i + 1} von ${ordered.length})`, `${gName}: checking ${candProbe.toUpperCase()} (${i + 1} of ${ordered.length})`)
                 const sessProbe = await startHunterSession(sCurr, candProbe)
                 const { usdAt } = computeBetFromMinBetAndSession(sessProbe, candProbe, rProbe, minBetUsd)
                 measuredProbes.push({ tCurr: candProbe, usdAt })
               } catch (probeErr) {
-                log(`Probe ${candProbe.toUpperCase()}: ${probeErr?.message || probeErr}`)
+                log(`${gName}: ${candProbe.toUpperCase()} geht nicht: ${probeErr?.message || probeErr}`, `${gName}: ${candProbe.toUpperCase()} does not work: ${probeErr?.message || probeErr}`)
               }
             }
             if (measuredProbes.length > 0) {
@@ -2201,36 +1720,26 @@ export default function AutoChallengeHunter({
           const cand = ranked[idx]
           const r = getRateForCurrency(probeRates, cand)
           if (!r) {
-            log(`No rate for ${String(cand).toUpperCase()} — fallback to manual target currency.`)
+            log(`${gName}: kein Kurs für ${String(cand).toUpperCase()}, weiter mit ${preferredTarget.toUpperCase()}`, `${gName}: no rate for ${String(cand).toUpperCase()}, continuing with ${preferredTarget.toUpperCase()}`)
           } else {
             try {
               if (idx !== currencySlotIndex) {
-                log(
-                  `Only ${ranked.length} target candidates — using index ${idx} instead of ${currencySlotIndex} (${cand.toUpperCase()})`
-                )
               } else {
-                log(
-                  `Target currency copy #${currencySlotIndex + 1}: ${cand.toUpperCase()} (${measured.length > 0 ? 'measured' : 'modeled'} sorting, index ${idx})`
-                )
               }
               await new Promise((res) => setTimeout(res, SESSION_PROBE_DELAY_MS))
               const sess = await startHunterSession(sCurr, cand)
-              const { betAmount: ba, usdAt } = computeBetFromMinBetAndSession(sess, cand, r, minBetUsd)
+              const { betAmount: ba } = computeBetFromMinBetAndSession(sess, cand, r, minBetUsd)
               session = sess
               noteSessionFairnessId(session)
               tCurr = cand
               rate = r
               betAmount = ba
-              log(
-                `Effective stake ~$${usdAt.toFixed(2)} USD in ${cand.toUpperCase()} · challenge min (Stake, USD): $${minBetUsd}`
-              )
             } catch (e) {
-              log(`Session ${cand.toUpperCase()}: ${e?.message || e}`)
+              log(`${gName}: ${cand.toUpperCase()} geht nicht: ${e?.message || e}`, `${gName}: ${cand.toUpperCase()} does not work: ${e?.message || e}`)
               throw e
             }
           }
         } else if (currencySlotIndex > 0 && ordered.length === 0) {
-          log('No target candidates for copy assignment — falling back to manual target currency.')
         }
       }
 
@@ -2240,31 +1749,20 @@ export default function AutoChallengeHunter({
         if (!allowedTargets.includes(targetForStart)) {
           const pick =
             ['usd', 'eur', 'usdc'].find((c) => allowedTargets.includes(c)) || allowedTargets[0] || 'eur'
-          log(
-            `Target currency ${preferredTarget.toUpperCase()} not in provider list — fallback ${pick.toUpperCase()} (avoids GraphQL invalid_enum).`
-          )
+          log(`${gName}: ${preferredTarget.toUpperCase()} gibt es bei diesem Anbieter nicht, weiter mit ${pick.toUpperCase()}`, `${gName}: this provider has no ${preferredTarget.toUpperCase()}, continuing with ${pick.toUpperCase()}`)
           targetForStart = pick
         }
         tCurr = targetForStart
-        log(`Starting session: ${sCurr.toUpperCase()} -> ${tCurr.toUpperCase()}...`)
         session = await startHunterSession(sCurr, tCurr)
         noteSessionFairnessId(session)
         rate = getRateForCurrency(rates, tCurr)
         if (!rate) throw new Error(`No rate for ${tCurr.toUpperCase()}`)
         const computed = computeBetFromMinBetAndSession(session, tCurr, rate, minBetUsd)
         betAmount = computed.betAmount
-        log(
-          `Effective stake ~$${computed.usdAt.toFixed(2)} USD · challenge min (Stake, USD): $${minBetUsd}`
-        )
       }
 
-      const betUsdLine =
-        rate && betAmount != null ? (toUnits(betAmount, tCurr) * rate).toFixed(2) : null
-      log(
-        `Computed stake: ${formatAmount(betAmount, tCurr)} ${tCurr.toUpperCase()}` +
-          (betUsdLine != null ? ` (≈ $${betUsdLine} USD)` : '') +
-          ` · challenge minimum (Stake, USD-only constraint): $${minBetUsd}`
-      )
+      const betUsd = rate && betAmount != null ? toUnits(betAmount, tCurr) * rate : null
+      log(`${gName}: Einsatz ${formatAmount(betAmount, tCurr)} ${tCurr.toUpperCase()}${betUsd != null ? ` (${formatUsd(betUsd)})` : ''}, verlangt sind ${formatUsd(Number(minBetUsd) || 0)}`, `${gName}: stake ${formatAmount(betAmount, tCurr)} ${tCurr.toUpperCase()}${betUsd != null ? ` (${formatUsd(betUsd)})` : ''}, required ${formatUsd(Number(minBetUsd) || 0)}`)
       patchActiveRunInRef(runId, { currentBet: betAmount, runCurrency: tCurr })
       scheduleActiveRunsUiFlush({ immediate: true })
 
@@ -2275,36 +1773,22 @@ export default function AutoChallengeHunter({
       let challengeHitPersisted = false
       let pragmaticRecoveryAttempts = 0
       let sessionTimeoutRecoveryAttempts = 0
-      while (!runnersRef.current[runId]?.stop) {
+      let spinErrorsInRow = 0
+      while (!runner.stop) {
         if (targetHit && finalizeSpinsRemaining === 0) {
-          log('Target hit — final spin done, run ended.')
           break
         }
         let targetDetectedThisLoop = false
         /** houseBets zeigt Ziel schon vor diesem `placeBet` — der laufende Spin ist der Abschluss, Zähler noch in derselben Runde runter. */
         let houseBetFirstTargetSignal = false
-        const total = totalStatsRef.current
-        const net = total.won - total.lost
-        if (stopLoss > 0 && net <= -Math.abs(stopLoss)) {
-          log(`Stop loss reached: net $${net.toFixed(2)} (limit: -$${Math.abs(stopLoss).toFixed(2)}) — stopping all runs, auto off, queue cleared.`)
-          Object.keys(runnersRef.current).forEach((id) => {
-            if (runnersRef.current[id]) runnersRef.current[id].stop = true
-          })
-          setAutoStart(false)
-          setQueue([])
-          processedIdsRef.current.clear()
-          stopReason = 'stop_loss'
-          break
-        }
-        if (stopProfit > 0 && net >= Math.abs(stopProfit)) {
-          log(`Stop profit reached: net $${net.toFixed(2)} (limit: +$${Math.abs(stopProfit).toFixed(2)}) — stopping all runs, auto off, queue cleared.`)
-          Object.keys(runnersRef.current).forEach((id) => {
-            if (runnersRef.current[id]) runnersRef.current[id].stop = true
-          })
-          setAutoStart(false)
-          setQueue([])
-          processedIdsRef.current.clear()
-          stopReason = 'stop_profit'
+        const net = totalStatsRef.current.profit
+        const limit = reachedLimit(net, settingsRef.current)
+        if (limit) {
+          log(...(limit === 'stop_loss'
+              ? [`Verlustgrenze erreicht (${formatNet(net)}), alles gestoppt`, `Loss limit reached (${formatNet(net)}), everything stopped`]
+              : [`Gewinnziel erreicht (${formatNet(net)}), alles gestoppt`, `Profit target reached (${formatNet(net)}), everything stopped`]))
+          stopEverything()
+          stopReason = limit
           break
         }
 
@@ -2318,9 +1802,7 @@ export default function AutoChallengeHunter({
               targetHit = true
               finalizeSpinsRemaining = 1
               houseBetFirstTargetSignal = true
-              log(
-                `TARGET HIT! Best multi ${best.toFixed(2)}x (target: ${targetM.toFixed(2)}x) — houseBets/state · one extra spin for round/challenge finalization`
-              )
+              log(`${gName || gSlug}: Ziel erreicht mit ${formatTimes(best)}, noch ein Abschluss-Spin`, `${gName || gSlug}: target hit with ${formatTimes(best)}, one more closing spin`)
               bumpSessionBestMulti(gSlug, best, gName)
               if (!challengeHitPersisted) {
                 persistChallengeHitRecord({
@@ -2333,7 +1815,6 @@ export default function AutoChallengeHunter({
                   currency: tCurr,
                 })
                 challengeHitPersisted = true
-                log('Hit saved (houseBets/state; round ID may follow HTTP spin).')
               }
             }
           }
@@ -2361,6 +1842,8 @@ export default function AutoChallengeHunter({
             gambleOnBonus: false,
           }
           await waitCasinoAccountPace()
+          // Gestoppt, während dieser Lauf auf seinen Platz gewartet hat: keinen Spin mehr setzen.
+          if (runner.stop) break
           const result = await provider.placeBet(
             session,
             betAmount,
@@ -2371,6 +1854,7 @@ export default function AutoChallengeHunter({
           const { data, nextSeq, session: updatedSession } = result || {}
           session = updatedSession ? updatedSession : session ? { ...session, seq: nextSeq } : session
           sessionTimeoutRecoveryAttempts = 0
+          spinErrorsInRow = 0
 
           let parsed = data ? parseBetResponse(data, betAmount) : { winAmount: 0, balance: null }
           const winMinorSe = data?._stakeEngine?.winMinor
@@ -2446,7 +1930,6 @@ export default function AutoChallengeHunter({
           const runSeenRounds = (seenRoundKeysByRunRef.current[runId] ||= new Set())
           const dedupKey = roundIdForDedup ? `round:${roundIdForDedup}` : `spin:${spinSeq}`
           if (runSeenRounds.has(dedupKey)) {
-            log(`Duplicate spin row ignored (${gName || gSlug} · ${dedupKey}).`)
             await new Promise((r) => setTimeout(r, HUNTER_SPIN_DELAY_MS))
             continue
           }
@@ -2458,7 +1941,11 @@ export default function AutoChallengeHunter({
             if (oldK != null) runSeenRounds.delete(oldK)
           }
 
-          const kpi = hunterSpinKpiUsdDeltas(betAmount, winForStats, tCurr, rates)
+          const kpi = hunterSpinKpiUsdDeltas(betAmount, winForStats, tCurr, {
+            // Kurs dieses Laufs: fehlte er beim Start in der Liste, zählte der Spin sonst nicht für das Verlustlimit.
+            ...(ratesRef.current || rates),
+            [String(tCurr).toLowerCase()]: rate,
+          })
           if (kpi) {
             const ts = totalSessionStatsRef.current
             totalSessionStatsRef.current = {
@@ -2607,13 +2094,6 @@ export default function AutoChallengeHunter({
               betAmountApiRaw: data?._stakeEngine?.betAmountApiRaw ?? null,
               payoutApiRaw: data?._stakeEngine?.payoutApiRaw ?? null,
               payoutFromMultiplierApiRaw: data?._stakeEngine?.payoutFromMultiplierApiRaw ?? null,
-            }).then((r) => {
-              if (r?.saved) {
-                const parts = [r.path, r.csvPath, r.slotCsvPath].filter(Boolean)
-                log(
-                  `First win saved: ${gName || gSlug}${parts.length ? ` → ${parts.join(' | ')}` : ''}`
-                )
-              }
             })
           }
 
@@ -2635,7 +2115,6 @@ export default function AutoChallengeHunter({
                 try {
                   const bidMap = loadBestBetIdMap()
                   persistBestBetIdMap({ ...bidMap, [gSlug]: provisionalPersistable })
-                  bumpHunterStorageRef.current?.()
                 } catch (_) {}
               }
               patchActiveRunInRef(runId, {
@@ -2645,9 +2124,11 @@ export default function AutoChallengeHunter({
                 wonUsd: (prevRun.wonUsd ?? 0) + (kpi?.profit ?? 0),
                 balance: parsed.balance,
                 bestMultiRun: prevRun.bestMultiRun ?? 0,
+                /** Nur für die Anzeige: bestMultiRun wartet auf die Bestätigung von Stake. */
+                topMulti: Math.max(prevRun.topMulti || 0, multiForStop),
                 bestBetId: nextBestBetId,
               })
-              scheduleActiveRunsUiFlush({ immediate: true })
+              scheduleActiveRunsUiFlush()
             }
           }
 
@@ -2684,7 +2165,7 @@ export default function AutoChallengeHunter({
               targetHit = true
               finalizeSpinsRemaining = 1
               targetDetectedThisLoop = true
-              log(`TARGET HIT! Multi: ${multi.toFixed(2)}x (target: ${targetM.toFixed(2)}x) — one extra spin for round/challenge finalization`)
+              log(`${gName || gSlug}: Ziel erreicht mit ${formatTimes(multi)}, noch ein Abschluss-Spin`, `${gName || gSlug}: target hit with ${formatTimes(multi)}, one more closing spin`)
               bumpSessionBestMulti(gSlug, multi, gName)
             }
             const rawR = data?._stakeEngine?.raw?.round
@@ -2698,9 +2179,6 @@ export default function AutoChallengeHunter({
                     : rawR?.betId != null
                       ? String(rawR.betId)
                       : null
-            log(
-              'Target hit — bet ID for share link comes from houseBets (WebSocket); use Copy ID on the run card'
-            )
             if (!challengeHitPersisted) {
               persistChallengeHitRecord({
                 challengeId,
@@ -2712,19 +2190,10 @@ export default function AutoChallengeHunter({
                 currency: tCurr,
               })
               challengeHitPersisted = true
-              log(`Hit saved (bet history + list): round ${roundId ?? '—'}`)
             }
           }
 
-          const seedEveryNow = isStakeRgsRun
-            ? Math.max(
-                0,
-                Math.min(
-                  100000,
-                  parseInt(String(activeRunsRef.current?.[runId]?.stakeRgsSeedResetEvery || 0), 10) || 0
-                )
-              )
-            : 0
+          const seedEveryNow = isStakeRgsRun ? settingsRef.current.seedEvery : 0
           if (seedEveryNow > 0) {
             stakeRgsSpinsSinceSeedReset += 1
             if (stakeRgsSpinsSinceSeedReset >= seedEveryNow) {
@@ -2733,9 +2202,7 @@ export default function AutoChallengeHunter({
                 isStakeRgsRun && skipStakeEngineEndRoundAfterSuccessfulPlay(rawRoundForFairness)
               if (seedResetDeferred) {
                 stakeRgsSpinsSinceSeedReset -= 1
-                log(
-                  `Stake-RGS Seed Reset verschoben: Runde noch offen (Bonus/FS) — erst wenn Basis-Runde mit end-round fertig ist (${gName || gSlug})`
-                )
+                log(`${gName || gSlug}: Seed-Wechsel wartet, bis der Bonus gespielt ist`, `${gName || gSlug}: seed change waits until the bonus is played`)
               } else {
                 const seedSwitchErrText = (err) => {
                   if (err == null) return 'unbekannt'
@@ -2755,13 +2222,9 @@ export default function AutoChallengeHunter({
                 for (let seedAttempt = 0; seedAttempt < STAKE_RGS_SEED_RESET_SWITCH_ATTEMPTS; seedAttempt++) {
                   try {
                     if (seedAttempt === 0) {
-                      log(`Stake RGS seed reset after ${stakeRgsSpinsSinceSeedReset} spin(s) — ${gName || gSlug}`)
                       await new Promise((r) => setTimeout(r, STAKE_RGS_FAIRNESS_AFTER_SPIN_MS))
                     } else {
                       const backoffMs = SESSION_PROBE_DELAY_MS * seedAttempt + STAKE_RGS_FAIRNESS_AFTER_SPIN_MS
-                      log(
-                        `Stake RGS seed reset retry ${seedAttempt + 1}/${STAKE_RGS_SEED_RESET_SWITCH_ATTEMPTS} (after ${backoffMs} ms) — ${gName || gSlug}`
-                      )
                       await new Promise((r) => setTimeout(r, backoffMs))
                     }
                     if (!stakeGameIdForFairness) {
@@ -2805,22 +2268,16 @@ export default function AutoChallengeHunter({
                     betAmount = computed.betAmount
                     patchActiveRunInRef(runId, { currentBet: betAmount, runCurrency: tCurr })
                     scheduleActiveRunsUiFlush({ immediate: true })
-                    log(
-                      `Seed rotated (RGS game ${stakeGameIdForFairness} · client ${rotated.seed ?? '—'}) · new session · ${String(tCurr).toUpperCase()} · stake ${formatAmount(betAmount, tCurr)}`
-                    )
+                    log(`${gName || gSlug}: neuer Seed, Einsatz ${formatAmount(betAmount, tCurr)} ${String(tCurr).toUpperCase()}`, `${gName || gSlug}: new seed, stake ${formatAmount(betAmount, tCurr)} ${String(tCurr).toUpperCase()}`)
                     seedSwitchOk = true
                     break
                   } catch (seedErr) {
                     lastSeedSwitchErr = seedSwitchErrText(seedErr)
-                    log(
-                      `Stake RGS seed reset attempt ${seedAttempt + 1}/${STAKE_RGS_SEED_RESET_SWITCH_ATTEMPTS} failed: ${lastSeedSwitchErr}`
-                    )
+                    log(`${gName || gSlug}: Seed-Wechsel, Versuch ${seedAttempt + 1} von ${STAKE_RGS_SEED_RESET_SWITCH_ATTEMPTS} ging schief: ${lastSeedSwitchErr}`, `${gName || gSlug}: seed change, attempt ${seedAttempt + 1} of ${STAKE_RGS_SEED_RESET_SWITCH_ATTEMPTS} failed: ${lastSeedSwitchErr}`)
                   }
                 }
                 if (!seedSwitchOk) {
-                  log(
-                    `Stake RGS seed reset aborted after ${STAKE_RGS_SEED_RESET_SWITCH_ATTEMPTS} attempts: ${lastSeedSwitchErr || 'unknown'}`
-                  )
+                  log(`${gName || gSlug}: Seed nicht gewechselt, es geht mit dem alten weiter`, `${gName || gSlug}: seed not changed, continuing with the old one`)
                 }
                 stakeRgsSpinsSinceSeedReset = 0
               }
@@ -2831,7 +2288,6 @@ export default function AutoChallengeHunter({
             if (houseBetFirstTargetSignal || !targetDetectedThisLoop) {
               finalizeSpinsRemaining -= 1
               if (finalizeSpinsRemaining === 0) {
-                log('Final spin after target finished (RGS end-round / challenge state).')
               }
             }
           }
@@ -2840,7 +2296,13 @@ export default function AutoChallengeHunter({
 
         } catch (e) {
           const msg = String(e?.message || '')
-          log(`Spin error: ${msg}`)
+          log(`${gName || gSlug}: Fehler beim Spin: ${msg}`, `${gName || gSlug}: spin error: ${msg}`)
+          spinErrorsInRow += 1
+          if (spinErrorsInRow >= HUNTER_MAX_SPIN_ERRORS) {
+            log(`${gName || gSlug}: ${spinErrorsInRow} Fehler hintereinander, Lauf beendet`, `${gName || gSlug}: ${spinErrorsInRow} errors in a row, run ended`)
+            stopReason = 'failed'
+            break
+          }
           const msgLower = msg.toLowerCase()
           const insufficientFundsMsg =
             e?.insufficientBalance ||
@@ -2850,14 +2312,8 @@ export default function AutoChallengeHunter({
             /\bcode\s*[=:]?\s*10\b/.test(msgLower) ||
             (msgLower.includes('unable to create bet') && msgLower.includes('balance'))
           if (insufficientFundsMsg) {
-            log('Insufficient balance — stopping all hunter runs and auto-start.')
-            Object.keys(runnersRef.current).forEach((id) => {
-              if (runnersRef.current[id]) runnersRef.current[id].stop = true
-            })
-            setAutoStart(false)
-            setQueue([])
-            processedIdsRef.current.clear()
-            setHuntEnabled(false)
+            log('Guthaben reicht nicht, alles gestoppt', 'Balance too low, everything stopped')
+            stopEverything()
             stopReason = 'insufficient_balance'
             break
           }
@@ -2878,14 +2334,12 @@ export default function AutoChallengeHunter({
             (msgLower.includes('timeout') && (msgLower.includes('session') || msgLower.includes('rgs')))
           if (isSessionTimeout && sessionTimeoutRecoveryAttempts < SESSION_TIMEOUT_RECOVERY_MAX) {
             sessionTimeoutRecoveryAttempts += 1
-            log(
-              `Session/timeout — rebuild ${sessionTimeoutRecoveryAttempts}/${SESSION_TIMEOUT_RECOVERY_MAX} (waiting ${SESSION_TIMEOUT_RECOVERY_DELAY_MS / 1000}s)…`
-            )
+            log(`${gName || gSlug}: Verbindung abgelaufen, neuer Aufbau ${sessionTimeoutRecoveryAttempts} von ${SESSION_TIMEOUT_RECOVERY_MAX}`, `${gName || gSlug}: session expired, reconnect ${sessionTimeoutRecoveryAttempts} of ${SESSION_TIMEOUT_RECOVERY_MAX}`)
             await new Promise((r) => setTimeout(r, SESSION_TIMEOUT_RECOVERY_DELAY_MS))
             try {
               const freshRate = getRateForCurrency(rates, tCurr) || rate
               if (!freshRate) {
-                log(`No rate for ${String(tCurr).toUpperCase()} — session recovery aborted.`)
+                log(`${gName || gSlug}: kein Kurs für ${String(tCurr).toUpperCase()}`, `${gName || gSlug}: no rate for ${String(tCurr).toUpperCase()}`)
               } else {
                 rate = freshRate
                 session = await startHunterSession(sCurr, tCurr)
@@ -2894,14 +2348,12 @@ export default function AutoChallengeHunter({
                 betAmount = computed.betAmount
                 patchActiveRunInRef(runId, { currentBet: betAmount, runCurrency: tCurr })
                 scheduleActiveRunsUiFlush({ immediate: true })
-                log(
-                  `Session restarted · ${String(tCurr).toUpperCase()} · stake ${formatAmount(betAmount, tCurr)} (≈ $${computed.usdAt.toFixed(2)} USD)`
-                )
+                log(`${gName || gSlug}: geht weiter mit ${formatUsd(computed.usdAt)} je Spin`, `${gName || gSlug}: continues with ${formatUsd(computed.usdAt)} per spin`)
                 await new Promise((r) => setTimeout(r, SESSION_PROBE_DELAY_MS))
                 continue
               }
             } catch (recoveryErr) {
-              log(`Session rebuild failed: ${String(recoveryErr?.message || recoveryErr)}`)
+              log(`${gName || gSlug}: neuer Aufbau ging schief: ${String(recoveryErr?.message || recoveryErr)}`, `${gName || gSlug}: reconnect failed: ${String(recoveryErr?.message || recoveryErr)}`)
             }
           }
           const providerKey = String(providerId || '').toLowerCase()
@@ -2918,7 +2370,7 @@ export default function AutoChallengeHunter({
           if (isPragmaticFamily && isSystemError && pragmaticRecoveryAttempts < 2) {
             pragmaticRecoveryAttempts += 1
             try {
-              log(`Pragmatic recovery #${pragmaticRecoveryAttempts}: restarting session (${sCurr.toUpperCase()} → ${tCurr.toUpperCase()}).`)
+              log(`${gName || gSlug}: Serverfehler, Slot wird neu geöffnet`, `${gName || gSlug}: server error, reopening the slot`)
               session = await startHunterSession(sCurr, tCurr)
               noteSessionFairnessId(session)
               const computed = computeBetFromMinBetAndSession(session, tCurr, rate, minBetUsd)
@@ -2928,15 +2380,15 @@ export default function AutoChallengeHunter({
               await new Promise((r) => setTimeout(r, 350))
               continue
             } catch (recoveryErr) {
-              log(`Pragmatic recovery failed: ${String(recoveryErr?.message || recoveryErr)}`)
+              log(`${gName || gSlug}: neuer Aufbau ging schief: ${String(recoveryErr?.message || recoveryErr)}`, `${gName || gSlug}: reconnect failed: ${String(recoveryErr?.message || recoveryErr)}`)
             }
           }
-          await new Promise((r) => setTimeout(r, HUNTER_SPIN_ERROR_RETRY_MS))
+          await new Promise((r) => setTimeout(r, hunterErrorRetryMs(spinErrorsInRow)))
         }
       }
       
-      log('Challenge finished.')
-      if (runnersRef.current[runId]?.reason === 'claimed') {
+      log(`${gName || gSlug}: Lauf beendet`, `${gName || gSlug}: run ended`)
+      if (runner.reason === 'claimed') {
         stopReason = 'claimed'
       }
       const status =
@@ -2959,11 +2411,11 @@ export default function AutoChallengeHunter({
       scheduleActiveRunsUiFlush({ immediate: true })
 
     } catch (e) {
-      log(`Challenge start error: ${e.message}`)
+      log(`${gName || gSlug}: Start ging schief: ${e.message}`, `${gName || gSlug}: start failed: ${e.message}`)
       patchActiveRunInRef(runId, { status: 'failed' })
       scheduleActiveRunsUiFlush({ immediate: true })
     } finally {
-      delete runnersRef.current[runId]
+      if (runnersRef.current[runId] === runner) delete runnersRef.current[runId]
       clearPendingHouseBetsForRun(pendingHouseBetMatchRef.current, runId)
       try {
         delete seenRoundKeysByRunRef.current[runId]
@@ -2989,24 +2441,30 @@ export default function AutoChallengeHunter({
     }
   }
 
+  /** Nach dem laufenden Spin ist Schluss, auch für alles, was noch wartet. */
+  const stopEverything = () => {
+    for (const runner of Object.values(runnersRef.current)) if (runner) runner.stop = true
+    setAuto(false)
+    setQueue([])
+    processedIdsRef.current.clear()
+  }
+
   const stopAllRunners = () => {
-    Object.keys(runnersRef.current).forEach((id) => {
-      runnersRef.current[id].stop = true
-    })
+    stopEverything()
     for (const tid of houseBetDeferredUiTimersRef.current.values()) {
       clearTimeout(tid)
     }
     houseBetDeferredUiTimersRef.current.clear()
-    setHuntEnabled(false)
-    setAutoStart(false)
-    setQueue([])
-    processedIdsRef.current.clear()
     dismissedChallengeIdsRef.current.clear()
     clearHunterState()
     betShareIdRegistry.clearSession()
     void flushHunterBetHistory()
-    log('All stopped: active spins, scan, auto-start off, queue cleared.')
+    log('Alles gestoppt, Warteschlange geleert', 'Everything stopped, queue cleared')
   }
+
+  useRunControl('casino-hunter', stopAllRunners, totalSessionStats.profit, () => {
+    for (const runner of Object.values(runnersRef.current)) if (runner) runner.stop = true
+  })
 
   const resetSession = () => {
     Object.keys(runnersRef.current).forEach(id => {
@@ -3039,71 +2497,49 @@ export default function AutoChallengeHunter({
       sessionSpinStartMsRef.current = null
       setSessionBetsPerSec(0)
       setSessionNetSeriesVersion((v) => v + 1)
-      setSessionChartDomainKey((k) => k + 1)
       setSessionNetSpinCount(0)
     }
-    setAutoStart(false)
-    setHuntEnabled(false)
-    setLastRefresh(null)
+    setAuto(false)
   }
 
   const exportHubSession = useCallback(() => {
-    const rows = hubFeedToLoggerExportRows(getChallengeHubRecentBets())
+    const rows = spinExportRows(getChallengeHubRecentBets())
     if (!rows.length) {
-      log('Export: no hub feed rows yet.')
+      log('Es gibt noch keine Spins zum Exportieren.', 'There are no spins to export yet.')
       return
     }
     void (async () => {
       try {
         const api = typeof window !== 'undefined' ? window.electronAPI : null
-        if (!api?.exportLoggerBetLogs) {
-          log('Export unavailable (electron API missing).')
+        if (!api?.exportSpins) {
+          log('Exportieren geht nur in der App.', 'Exporting only works in the app.')
           return
         }
-        const r = await api.exportLoggerBetLogs(rows)
+        const r = await api.exportSpins(rows)
         if (r?.cancelled) return
-        if (r?.ok) log(`Exported ${rows.length} bets → ${r.path || 'file'} (import in Logger tab)`)
-        else log(`Export failed: ${r?.error || 'unknown error'}`)
+        if (r?.ok) log(`${rows.length} Spins exportiert: ${r.path || ''}`, `${rows.length} spins exported: ${r.path || ''}`)
+        else log(`Export ging schief: ${r?.error || ''}`, `Export failed: ${r?.error || ''}`)
       } catch (e) {
-        log(`Export failed: ${String(e?.message || e)}`)
+        log(`Export ging schief: ${String(e?.message || e)}`, `Export failed: ${String(e?.message || e)}`)
       }
     })()
   }, [log])
 
-  const clearLogs = () => {
-    logBufferRef.current = []
-    if (logFlushTimerRef.current) {
-      clearTimeout(logFlushTimerRef.current)
-      logFlushTimerRef.current = null
-    }
-    setLogs([])
-  }
-
   const startAllRunners = () => {
-    setAutoStart(true)
-    if (!huntEnabled) setHuntEnabled(true)
     if (queue.length === 0 && runningCount === 0) {
       processedIdsRef.current.clear()
       dismissedChallengeIdsRef.current.clear()
       clearHunterState()
-      refreshChallenges()
     }
+    setAuto(true)
   }
 
-  /** Einen Lauf aus der Warteschlange starten — ohne Scan & ohne Auto-Start (reine Handsteuerung). */
-  const startNextQueuedManually = () => {
-    if (queue.length === 0) {
-      log('Queue is empty.')
-      return
-    }
-    if (runningCount >= maxParallelClamped) {
-      log(`Already ${maxParallelClamped} runs in parallel — wait for a free slot or stop a run.`)
-      return
-    }
-    const nextId = queue[0]
-    setQueue((q) => q.slice(1))
-    startChallengeRun(nextId)
-    log('Next challenge from queue started (manual).')
+  /** Einen Eintrag aus der Warteschlange von Hand starten. */
+  const startQueued = (runId) => {
+    const item = queue.find((entry) => normalizeQueueItem(entry).runId === runId)
+    if (!item || runningCount >= maxParallelClamped) return
+    setQueue((q) => q.filter((entry) => entry !== item))
+    startChallengeRun(item)
   }
 
   /** Ein laufender Run: Flag setzen — Schleife bricht nach dem aktuell laufenden Spin ab (nicht mitten in placeBet). */
@@ -3113,35 +2549,12 @@ export default function AutoChallengeHunter({
     }
   }, [])
 
-  /** Alle aktiven Läufe zu einer Challenge (z. B. mehrere Zielwährungen) — jeweils nach aktuellem Spin. */
-  const stopRunsForChallenge = useCallback(
-    (challengeId, reasonOrOpts = null) => {
-      const opts =
-        typeof reasonOrOpts === 'string'
-          ? { reason: reasonOrOpts }
-          : reasonOrOpts && typeof reasonOrOpts === 'object'
-            ? reasonOrOpts
-            : {}
-      const runs = Object.values(activeRunsRef.current).filter(
-        (r) => r.challengeId === challengeId && r.status === 'running'
-      )
-      for (const r of runs) {
-        const rid = r.runId
-        if (rid && runnersRef.current[rid]) {
-          runnersRef.current[rid].stop = true
-          if (opts.reason) runnersRef.current[rid].reason = opts.reason
-        }
-      }
-      if (opts.message) {
-        log(opts.message)
-      } else if (runs.length === 1) {
-        log('Stop after current spin: 1 parallel run of this challenge.')
-      } else if (runs.length > 1) {
-        log(`Stop after current spin: ${runs.length} parallel runs of this challenge.`)
-      }
-    },
-    [log]
-  )
+  const stopClaimedRuns = useCallback((challengeId) => {
+    for (const run of Object.values(activeRunsRef.current)) {
+      const runner = run.challengeId === challengeId && run.status === 'running' ? runnersRef.current[run.runId] : null
+      if (runner) Object.assign(runner, { stop: true, reason: 'claimed' })
+    }
+  }, [])
 
   const pollClaimedWhileRunning = useCallback(async () => {
     if (!accessToken) return
@@ -3159,7 +2572,7 @@ export default function AutoChallengeHunter({
       const result = await fetchClaimedChallengesFirstPage(accessToken)
       claimedPage = result?.challenges || []
     } catch (err) {
-      log(`Claimed check failed: ${err?.message || err}`)
+      log(`Vergebene Challenges nicht geprüft: ${err?.message || err}`, `Claimed challenges not checked: ${err?.message || err}`)
       return
     }
     if (claimedPage.length === 0) return
@@ -3188,12 +2601,10 @@ export default function AutoChallengeHunter({
       processedIdsRef.current.add(hit.id)
       markChallengeCompleted(hit.id)
       const name = hit.gameName || hit.gameSlug || hit.id
-      stopRunsForChallenge(hit.id, {
-        reason: 'claimed',
-        message: `Challenge already claimed on Stake — stopping after current spin: ${name}`,
-      })
+      stopClaimedRuns(hit.id)
+      log(`${name}: schon vergeben, Lauf wird beendet`, `${name}: already claimed, ending the run`)
     }
-  }, [accessToken, log, stopRunsForChallenge])
+  }, [accessToken, log, stopClaimedRuns])
 
   useEffect(() => {
     if (!accessToken) return
@@ -3230,11 +2641,11 @@ export default function AutoChallengeHunter({
 
       if (runningCount < maxParallelClamped) {
         void startChallengeRun(nextQueueItem)
-        log(`Run restarted: ${run.slotName || run.challengeId}`)
+        log(`${run.slotName}: neu gestartet`, `${run.slotName}: restarted`)
         return
       }
       setQueue((q) => [...q, nextQueueItem])
-      log(`Run re-queued: ${run.slotName || run.challengeId}`)
+      log(`${run.slotName}: wieder in der Warteschlange`, `${run.slotName}: queued again`)
     },
     [log, maxParallelClamped, runningCount, removeActiveRunFromRef]
   )
@@ -3260,1407 +2671,160 @@ export default function AutoChallengeHunter({
     }, 0)
   }
 
-  const renderChallengeCard = (c, inQueue = false, metaOverride = null, showReasons = false, queueItem = null) => {
-    const meta = metaOverride || getChallengeMeta(c)
-    const { main: prizeMain, hint: prizeHint } = formatChallengePrize(c)
-    const runningCountForC = runningCountByChallengeId[c.id] || 0
-    const isRunning = runningCountForC > 0
-    const hasFinishedRun = (finishedCountByChallengeId[c.id] || 0) > 0
-    const queueCountForC = queueCountByChallengeId[c.id] || 0
-    const inQueueLocal = queueCountForC > 0
-    const stakeClosed = !!(c.completedAt || c.active === false)
-    const canQueue = !stakeClosed
-    const filterEligible = meta.eligible
-    const badges = []
-    if (showReasons) {
-      if (!meta.isSlotOk) badges.push('Unavailable')
-      if (!meta.isMinBetOk) badges.push('Min bet filter')
-      if (!meta.isPrizeOk) badges.push('Prize filter')
-      if (c.completedAt || c.active === false) badges.push('Stake: closed')
-      if (inQueueLocal) badges.push(`Queued${queueCountForC > 1 ? ` (${queueCountForC})` : ''}`)
-      if (isRunning) badges.push(runningCountForC > 1 ? `Running (${runningCountForC})` : 'Running')
-      else if (hasFinishedRun) badges.push('Run finished')
-    }
-
-    const qMeta = queueItem ? normalizeQueueItem(queueItem) : null
-    const copyHint =
-      qMeta && qMeta.currencySlotIndex > 0 ? ` → Target #${qMeta.currencySlotIndex + 1}` : ''
-
-    return (
-      <div 
-        key={inQueue && qMeta ? `${c.id}-${qMeta.runId}` : c.id} 
-        className={inQueue ? 'hunter-queue-item' : 'hunter-card hunter-challenge-card'}
-        style={
-          !inQueue && canQueue && !filterEligible
-            ? { borderStyle: 'dashed', borderColor: 'rgba(251, 191, 36, 0.55)' }
-            : undefined
-        }
-        title={
-          canQueue
-            ? filterEligible
-              ? 'Click to queue (multiple clicks = next target currency with auto target)'
-              : 'Click to queue (fails min/prize filters but still allowed)'
-            : stakeClosed
-              ? 'Challenge closed on Stake'
-              : ''
-        }
-        onClick={() => {
-          if (inQueue) return
-          if (!canQueue) return
-          dismissedChallengeIdsRef.current.delete(c.id)
-          const cSlug = String(c.gameSlug || c.game?.slug || '').toLowerCase()
-          const manual = (manualTargetCurrencyByChallengeId[c.id] || '').trim().toLowerCase()
-          setQueue((q) => [...q, buildQueueItemForChallenge(c.id, q, manual || null, sourceCurrency, cSlug)])
-          processedIdsRef.current.add(c.id)
-        }}
-      >
-        <div style={{fontWeight: 600, marginBottom: '0.25rem'}}>
-          {c.gameName || c.gameSlug || c.game?.name || c.game?.slug}
-          {copyHint ? (
-            <span style={{ fontWeight: 500, color: 'var(--text-muted)', fontSize: '0.75rem' }}>{copyHint}</span>
-          ) : null}
-        </div>
-        <div style={STYLES.statRow}>
-          <span style={{ color: 'var(--text-muted)' }}>Target Multi</span>
-          <span style={{ fontWeight: 600 }}>{c.targetMultiplier}×</span>
-        </div>
-        <div
-          className="hunter-queue-difficulty"
-          style={STYLES.statRow}
-          role="presentation"
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          <span style={{ color: 'var(--text-muted)' }}>StakeCruncher</span>
-          <ChallengeDifficultyBadge
-            assessment={difficultyByChallengeId[c.id]}
-            loading={difficultyLoadingIds.has(c.id)}
-            onAnalyze={() => requestChallengeDifficulty(c, { force: true })}
-          />
-        </div>
-        <div style={STYLES.statRow}>
-          <span style={{ color: 'var(--text-muted)' }}>Potential Prize</span>
-          <span style={{ textAlign: 'right' }}>
-            <span style={{ color: 'var(--accent)', fontWeight: 600 }}>{prizeMain}</span>
-            {prizeHint ? (
-              <span style={{ display: 'block', fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: '0.12rem' }}>
-                {prizeHint}
-              </span>
-            ) : null}
-          </span>
-        </div>
-        <div style={STYLES.statRow}>
-          <span
-            style={{ color: 'var(--text-muted)' }}
-            title="Challenge minimum stake on Stake in USD (not your converted local stake)"
-          >
-            Challenge-Min: ${c.minBetUsd}
-          </span>
-          {!meta.isSlotOk && <span style={{color: 'var(--error)'}}>Unavailable</span>}
-          {isRunning && <span style={{color: 'var(--accent)'}}>Running ...</span>}
-          {hasFinishedRun && !isRunning && (
-            <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>Run done</span>
-          )}
-        </div>
-        {!inQueue && !isEuGoldCoins && (
-          <div
-            role="presentation"
-            onClick={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-            style={{ marginTop: '0.35rem' }}
-          >
-            <label
-              style={{
-                fontSize: '0.65rem',
-                color: 'var(--text-muted)',
-                display: 'block',
-                marginBottom: '0.12rem',
-              }}
-            >
-              Target (slot)
-            </label>
-            <select
-              value={manualTargetCurrencyByChallengeId[c.id] ?? ''}
-              onChange={(e) => {
-                e.stopPropagation()
-                const v = e.target.value
-                setManualTargetCurrencyByChallengeId((prev) => ({ ...prev, [c.id]: v }))
-              }}
-              style={{
-                width: '100%',
-                fontSize: '0.72rem',
-                padding: '0.25rem 0.35rem',
-                borderRadius: 'var(--radius-sm)',
-                border: '1px solid var(--border)',
-                background: 'var(--bg-deep)',
-                color: 'var(--text)',
-              }}
-            >
-              <option value="">Auto (ranked/probed)</option>
-              {hunterTargetCurrencyOptions.map((cc) => (
-                <option key={cc} value={cc}>
-                  {cc.toUpperCase()}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-        {inQueue && qMeta && !isEuGoldCoins && (
-          <div
-            role="presentation"
-            onClick={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-            style={{ marginTop: '0.35rem' }}
-          >
-            <label
-              style={{
-                fontSize: '0.65rem',
-                color: 'var(--text-muted)',
-                display: 'block',
-                marginBottom: '0.12rem',
-              }}
-            >
-              Target
-            </label>
-            <select
-              value={qMeta.forcedTargetCurrency || ''}
-              onChange={(e) => {
-                e.stopPropagation()
-                const v = e.target.value.trim().toLowerCase()
-                setQueue((q) =>
-                  q.map((item) => {
-                    const n = normalizeQueueItem(item)
-                    if (n.runId !== qMeta.runId) return item
-                    return { ...item, forcedTargetCurrency: v || null }
-                  })
-                )
-              }}
-              style={{
-                width: '100%',
-                fontSize: '0.72rem',
-                padding: '0.25rem 0.35rem',
-                borderRadius: 'var(--radius-sm)',
-                border: '1px solid var(--border)',
-                background: 'var(--bg-deep)',
-                color: 'var(--text)',
-              }}
-            >
-              <option value="">Auto</option>
-              {hunterTargetCurrencyOptions.map((cc) => (
-                <option key={cc} value={cc}>
-                  {cc.toUpperCase()}
-                </option>
-              ))}
-            </select>
-            {(() => {
-              const slug = String(c.gameSlug || c.game?.slug || '').toLowerCase()
-              const slotRow = (webSlots || []).find((s) => String(s.slug || '').toLowerCase() === slug)
-              const pid = String(slotRow?.providerId || c.game?.providerId || 'stakeEngine').toLowerCase()
-              if (pid !== 'stakeengine') return null
-              const seedVal = Number(qMeta.stakeRgsSeedResetEvery) || 0
-              return (
-                <div style={{ marginTop: '0.35rem' }}>
-                  <label
-                    style={{
-                      fontSize: '0.65rem',
-                      color: 'var(--text-muted)',
-                      display: 'block',
-                      marginBottom: '0.12rem',
-                    }}
-                  >
-                    Seed-Reset (Stake-RGS)
-                  </label>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.25rem',
-                      flexWrap: 'wrap',
-                      fontSize: '0.68rem',
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    <span>every</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={seedVal}
-                      onChange={(e) => {
-                        e.stopPropagation()
-                        const nextN = Math.max(
-                          0,
-                          Math.min(100000, parseInt(e.target.value || '0', 10) || 0)
-                        )
-                        setQueue((q) =>
-                          q.map((item) => {
-                            const n = normalizeQueueItem(item)
-                            if (n.runId !== qMeta.runId) return item
-                            if (item && typeof item === 'object' && item.runId) {
-                              return { ...item, stakeRgsSeedResetEvery: nextN }
-                            }
-                            return { ...n, stakeRgsSeedResetEvery: nextN }
-                          })
-                        )
-                      }}
-                      onKeyDown={(e) => e.stopPropagation()}
-                      onClick={(e) => e.stopPropagation()}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      style={{
-                        width: '3.6rem',
-                        padding: '0.12rem 0.25rem',
-                        borderRadius: 'var(--radius-sm)',
-                        border: '1px solid var(--border)',
-                        background: 'var(--bg-deep)',
-                        color: 'var(--text)',
-                        fontSize: '0.72rem',
-                        textAlign: 'right',
-                      }}
-                      title="0 = off. Value is applied when run starts (onChange, no Enter required)."
-                    />
-                    <span>Spins</span>
-                  </div>
-                </div>
-              )
-            })()}
-          </div>
-        )}
-        {(() => {
-          const slug = c.gameSlug || c.game?.slug
-          const rec = slug && bestMultiBySlot[slug] != null ? bestMultiBySlot[slug] : null
-          if (rec == null || rec <= 0) return null
-          return (
-            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
-              Best multi so far: <span style={{ color: 'var(--accent)', fontWeight: 600 }}>{rec.toFixed(2)}×</span>
-            </div>
-          )
-        })()}
-        {showReasons && badges.length > 0 && (
-          <div style={{ ...STYLES.statRow, color: 'var(--text-muted)' }}>
-            <span>{badges.join(' · ')}</span>
-          </div>
-        )}
-        {canQueue && !filterEligible && showReasons && (
-          <div style={{ fontSize: '0.68rem', color: '#fbbf24', marginTop: '0.2rem' }}>
-            Filter mismatch (min/prize) — still queueable
-          </div>
-        )}
-        {isRunning && (
-          <div
-            role="presentation"
-            onClick={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-            style={{ marginTop: '0.4rem' }}
-          >
-            <Button
-              size="small"
-              variant="secondary"
-              onClick={(e) => {
-                e.stopPropagation()
-                stopRunsForChallenge(c.id)
-              }}
-              title="Stop after current spin for each parallel run of this challenge"
-            >
-              Stop after spin
-            </Button>
-          </div>
-        )}
-        {inQueue && qMeta && (
-          <Button
-            size="small"
-            onClick={(e) => {
-              e.stopPropagation()
-              setQueue((q) => {
-                const next = q.filter((item) => normalizeQueueItem(item).runId !== qMeta.runId)
-                const still = next.some((item) => normalizeQueueItem(item).challengeId === c.id)
-                if (!still) processedIdsRef.current.delete(c.id)
-                return next
-              })
-            }}
-          >
-            Remove
-          </Button>
-        )}
-        {!inQueue && inQueueLocal && (
-          <Button
-            size="small"
-            onClick={(e) => {
-              e.stopPropagation()
-              setQueue((q) => {
-                const next = q.filter((item) => normalizeQueueItem(item).challengeId !== c.id)
-                processedIdsRef.current.delete(c.id)
-                return next
-              })
-            }}
-          >
-            Clear queue
-          </Button>
-        )}
-      </div>
-    )
+  const removeQueued = (runId) => {
+    const item = queue.map(normalizeQueueItem).find((entry) => entry.runId === runId)
+    // Sonst stünde die Challenge bei laufender Jagd sofort wieder in der Warteschlange.
+    if (item) dismissedChallengeIdsRef.current.add(item.challengeId)
+    setQueue((q) => q.filter((entry) => normalizeQueueItem(entry).runId !== runId))
   }
 
-  const renderFoundChallengeRow = (c, metaOverride = null) => {
-    const meta = metaOverride || getChallengeMeta(c)
-    const { main: prizeMain } = formatChallengePrize(c)
-    const queueCountForC = queueCountByChallengeId[c.id] || 0
-    const inQueueLocal = queueCountForC > 0
-    const runningCountForC = runningCountByChallengeId[c.id] || 0
-    const stakeClosed = !!(c.completedAt || c.active === false)
-    const canQueue = !stakeClosed
-    const slotName = c.gameName || c.gameSlug || c.game?.name || c.game?.slug
-    const manual = (manualTargetCurrencyByChallengeId[c.id] || '').trim().toLowerCase()
-    const statusLabel = stakeClosed
-      ? 'closed'
-      : runningCountForC > 0
-        ? `running (${runningCountForC})`
-        : inQueueLocal
-          ? `queued${queueCountForC > 1 ? ` (${queueCountForC})` : ''}`
-          : meta.eligible
-            ? 'ready'
-            : 'filter-mismatch'
-
-    return (
-      <div
-        key={c.id}
-        className={
-          prefersReducedMotion ? 'hunter-found-row hunter-found-row--reduce-motion' : 'hunter-found-row'
-        }
-        onClick={() => {
-          if (!canQueue) return
-          dismissedChallengeIdsRef.current.delete(c.id)
-          const cSlug = String(c.gameSlug || c.game?.slug || '').toLowerCase()
-          setQueue((q) => [...q, buildQueueItemForChallenge(c.id, q, manual || null, sourceCurrency, cSlug)])
-          processedIdsRef.current.add(c.id)
-        }}
-        title={canQueue ? 'Click row to add challenge to queue' : 'Challenge closed on Stake'}
-      >
-        <div className="hunter-found-col hunter-found-name">
-          <div className="hunter-found-title">{slotName}</div>
-          <div className="hunter-found-sub">{String(c.gameSlug || c.game?.slug || '').toLowerCase()}</div>
-        </div>
-        <div className="hunter-found-col">
-          <div className="hunter-found-key">Target</div>
-          <div className="hunter-found-val">{Number(c.targetMultiplier || 0).toFixed(2)}x</div>
-        </div>
-        <div className="hunter-found-col">
-          <div className="hunter-found-key">Min Bet</div>
-          <div className="hunter-found-val">${Number(c.minBetUsd || 0).toFixed(2)}</div>
-        </div>
-        <div className="hunter-found-col">
-          <div className="hunter-found-key">Prize</div>
-          <div className="hunter-found-val">{prizeMain}</div>
-        </div>
-        <div
-          className="hunter-found-col"
-          role="presentation"
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          <div className="hunter-found-key">Difficulty</div>
-          <ChallengeDifficultyBadge
-            assessment={difficultyByChallengeId[c.id]}
-            loading={difficultyLoadingIds.has(c.id)}
-            compact
-            onAnalyze={() => requestChallengeDifficulty(c, { force: true })}
-          />
-        </div>
-        <div className="hunter-found-col">
-          <div className="hunter-found-key">Status</div>
-          <div className="hunter-found-val">{statusLabel}</div>
-        </div>
-        <div
-          className="hunter-found-actions"
-          role="presentation"
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          {!isEuGoldCoins && (
-          <select
-            value={manualTargetCurrencyByChallengeId[c.id] ?? ''}
-            onChange={(e) => {
-              const v = e.target.value
-              setManualTargetCurrencyByChallengeId((prev) => ({ ...prev, [c.id]: v }))
-            }}
-            style={{
-              width: '100%',
-              fontSize: '0.7rem',
-              padding: '0.22rem 0.3rem',
-              borderRadius: 'var(--radius-sm)',
-              border: '1px solid var(--border)',
-              background: 'var(--bg-deep)',
-              color: 'var(--text)',
-            }}
-          >
-            <option value="">Auto</option>
-            {hunterTargetCurrencyOptions.map((cc) => (
-              <option key={cc} value={cc}>
-                {cc.toUpperCase()}
-              </option>
-            ))}
-          </select>
-          )}
-          <Button
-            size="small"
-            variant="primary"
-            disabled={!canQueue}
-            onClick={() => {
-              if (!canQueue) return
-              dismissedChallengeIdsRef.current.delete(c.id)
-              const cSlug = String(c.gameSlug || c.game?.slug || '').toLowerCase()
-              setQueue((q) => [...q, buildQueueItemForChallenge(c.id, q, manual || null, sourceCurrency, cSlug)])
-              processedIdsRef.current.add(c.id)
-            }}
-            title={canQueue ? 'Add challenge to queue' : 'Challenge closed'}
-          >
-            Queue
-          </Button>
-          {onSelectChallenge ? (
-            <Button
-              size="small"
-              variant="outline"
-              onClick={() => {
-                const slug = String(c.gameSlug || c.game?.slug || '').trim()
-                if (!slug) return
-                const multi = Number(c.targetMultiplier)
-                onSelectChallenge({
-                  gameSlug: slug,
-                  gameName: c.gameName || c.game?.name || slug,
-                  currency: (manual || targetCurrency || '').trim() || undefined,
-                  targetMultiplier: Number.isFinite(multi) && multi > 0 ? multi : undefined,
-                  minBetUsd: Number.isFinite(Number(c.minBetUsd)) ? Number(c.minBetUsd) : undefined,
-                })
-              }}
-              title="Open this challenge in Slots with stop-on-multi"
-            >
-              Slots
-            </Button>
-          ) : null}
-        </div>
-      </div>
-    )
+  const clearQueue = () => {
+    for (const item of queue) dismissedChallengeIdsRef.current.add(normalizeQueueItem(item).challengeId)
+    setQueue([])
   }
 
-  const visibleChallenges = useMemo(() => {
-    const q = String(challengeSearch || '').trim().toLowerCase()
-    if (!q) return challenges
-    return challenges.filter((c) => {
-      const name = String(c?.gameName || c?.game?.name || '').toLowerCase()
-      const slug = String(c?.gameSlug || c?.game?.slug || '').toLowerCase()
-      return name.includes(q) || slug.includes(q)
-    })
-  }, [challengeSearch, challenges])
+  const setQueuedCurrency = (runId, currency) =>
+    setQueue((q) => q.map((entry) => (normalizeQueueItem(entry).runId === runId ? { ...entry, forcedTargetCurrency: currency } : entry)))
 
-  const sortedFoundChallenges = useMemo(() => {
-    const list = [...visibleChallenges]
-    const getNum = (value, fallback) => {
-      const n = Number(value)
-      return Number.isFinite(n) ? n : fallback
-    }
-    if (challengeSort === 'prize-asc') {
-      return list.sort((a, b) => getNum(a?.award, Number.POSITIVE_INFINITY) - getNum(b?.award, Number.POSITIVE_INFINITY))
-    }
-    if (challengeSort === 'prize-desc') {
-      return list.sort((a, b) => getNum(b?.award, Number.NEGATIVE_INFINITY) - getNum(a?.award, Number.NEGATIVE_INFINITY))
-    }
-    if (challengeSort === 'stake-asc') {
-      return list.sort((a, b) => getNum(a?.minBetUsd, Number.POSITIVE_INFINITY) - getNum(b?.minBetUsd, Number.POSITIVE_INFINITY))
-    }
-    if (challengeSort === 'stake-desc') {
-      return list.sort((a, b) => getNum(b?.minBetUsd, Number.NEGATIVE_INFINITY) - getNum(a?.minBetUsd, Number.NEGATIVE_INFINITY))
-    }
-    if (challengeSort === 'target-asc') {
-      return list.sort((a, b) => getNum(a?.targetMultiplier, Number.POSITIVE_INFINITY) - getNum(b?.targetMultiplier, Number.POSITIVE_INFINITY))
-    }
-    if (challengeSort === 'target-desc') {
-      return list.sort((a, b) => getNum(b?.targetMultiplier, Number.NEGATIVE_INFINITY) - getNum(a?.targetMultiplier, Number.NEGATIVE_INFINITY))
-    }
-    if (challengeSort === 'difficulty-easy') {
-      return list.sort((a, b) => {
-        const sa = difficultySortScore(difficultyByChallengeId[a.id])
-        const sb = difficultySortScore(difficultyByChallengeId[b.id])
-        if (sa < 0 && sb < 0) return getNum(b?.award, 0) - getNum(a?.award, 0)
-        if (sa < 0) return 1
-        if (sb < 0) return -1
-        return sb - sa
-      })
-    }
-    if (challengeSort === 'difficulty-hard') {
-      return list.sort((a, b) => {
-        const sa = difficultySortScore(difficultyByChallengeId[a.id])
-        const sb = difficultySortScore(difficultyByChallengeId[b.id])
-        if (sa < 0 && sb < 0) return getNum(b?.award, 0) - getNum(a?.award, 0)
-        if (sa < 0) return 1
-        if (sb < 0) return -1
-        return sa - sb
-      })
-    }
-    return list
-  }, [visibleChallenges, challengeSort, difficultyByChallengeId])
+  const clearFinishedRuns = () => {
+    for (const run of activeRunList) if (run.status !== 'running') removeActiveRunFromRef(run.id, { immediate: true })
+  }
 
-  useEffect(() => {
-    if (challengeSort !== 'difficulty-easy' && challengeSort !== 'difficulty-hard') return
-    sortedFoundChallenges.slice(0, 6).forEach((c, i) => {
-      window.setTimeout(() => requestChallengeDifficulty(c), i * 1200)
+  const viewChallenge = useCallback((c) => {
+    const prize = formatChallengePrize(c)
+    return {
+      name: c.gameName || c.gameSlug || c.game?.name || '',
+      slug: c.gameSlug || c.game?.slug || '',
+      prizeUsd: getPrizeUsd(c),
+      prize: prize.main,
+      prizeHint: prize.hint,
+      eligible: isEligible(c),
+      closed: Boolean(c.completedAt || c.active === false),
+      running: runningCountByChallengeId[c.id] || 0,
+      queued: queueCountByChallengeId[c.id] || 0,
+    }
+  }, [formatChallengePrize, getPrizeUsd, isEligible, runningCountByChallengeId, queueCountByChallengeId])
+
+  const openInSlots = (c) => {
+    const multi = Number(c.targetMultiplier)
+    onSelectChallenge({
+      gameSlug: c.gameSlug || c.game?.slug,
+      gameName: c.gameName || c.game?.name || c.gameSlug,
+      currency: targetCurrency || undefined,
+      targetMultiplier: multi > 0 ? multi : undefined,
+      minBetUsd: Number.isFinite(Number(c.minBetUsd)) ? Number(c.minBetUsd) : undefined,
     })
-  }, [challengeSort, sortedFoundChallenges.length, requestChallengeDifficulty])
-  const localChallengeSlotOptions = useMemo(() => {
-    const q = String(localChallengeSlotSearch || '').trim().toLowerCase()
-    return (webSlots || [])
-      .filter((s) => {
-        if (!q) return true
-        const name = String(s?.name || '').toLowerCase()
-        const slug = String(s?.slug || '').toLowerCase()
-        return name.includes(q) || slug.includes(q)
-      })
-      .slice()
-      .sort((a, b) => String(a?.name || a?.slug || '').localeCompare(String(b?.name || b?.slug || '')))
-  }, [webSlots, localChallengeSlotSearch])
-  const foundRowVirtualizer = useVirtualizer({
-    count: sortedFoundChallenges.length,
-    getScrollElement: () => foundScrollRef.current,
-    estimateSize: () => 74,
-    overscan: 6,
+  }
+
+  const queueRows = queue.flatMap((entry) => {
+    const item = normalizeQueueItem(entry)
+    const challenge = challenges.find((c) => c.id === item.challengeId)
+    return challenge ? [{ runId: item.runId, challenge, prize: formatChallengePrize(challenge).main, currency: item.forcedTargetCurrency }] : []
   })
 
-  const resourceTopMultis = useMemo(() => {
-    return Object.entries(sessionBestMultiBySlot || {})
-      .map(([slug, row]) => ({
-        slug,
-        name: row?.name || slug,
-        multi: Number(row?.multi) || 0,
-      }))
-      .filter((row) => row.multi > 0)
-      .sort((a, b) => b.multi - a.multi)
-      .slice(0, 12)
-  }, [sessionBestMultiBySlot])
+  const [openPanel, setOpenPanel] = useState({ feed: false, live: false })
+  const [lean, setLean] = useState(isChallengeHubResourceMode)
+  const facts = (
+    <dl className="kit-facts">
+      <Fact label={t('Ergebnis', 'Result')} tone={netTone(totalSessionStats.profit)}>{formatNet(totalSessionStats.profit)}</Fact>
+      <Fact label={t('Umsatz', 'Wagered')}>{formatUsd(totalSessionStats.wagered)}</Fact>
+      <Fact label="Spins">{formatCount(sessionNetSpinCount)}</Fact>
+      <Fact label={t('Spins pro Sekunde', 'Spins per second')}>{sessionBetsPerSec > 0 ? formatTimes(sessionBetsPerSec).replace('×', '') : '—'}</Fact>
+      {sessionTop && <Fact label={t('Bester Multiplikator', 'Best multiplier')}>{formatTimes(sessionTop.multi)}<small>{sessionTop.name}</small></Fact>}
+    </dl>
+  )
+  const runsPanel = activeRunList.length > 0 && (
+    <HunterRuns
+      runs={activeRunList}
+      runningCount={runningCount}
+      maxParallel={maxParallelClamped}
+      rates={rates}
+      onStop={stopRunByRunId}
+      onRestart={restartRunByRunId}
+      onRemove={removeRun}
+      onClearDone={clearFinishedRuns}
+    />
+  )
+  const settingsPanel = (
+    <HunterSettings
+      field={field}
+      isEu={isEuGoldCoins}
+      auto={auto}
+      lean={[lean, (on) => setLean(setChallengeHubResourceMode(on))]}
+      canStop={hasAnythingToStop}
+      maxParallel={CHALLENGE_PARALLEL_SLIDER_MAX}
+      onStart={startAllRunners}
+      onStop={stopAllRunners}
+      slots={webSlots}
+      onCreateOwn={createOwnChallenge}
+      presets={userPresets}
+      onSavePreset={savePreset}
+      onLoadPreset={(preset) => changeSettings(pickHunterFilters(preset))}
+      onDeletePreset={deletePreset}
+      onDefaults={() => changeSettings(DEFAULT_HUNTER_FILTERS)}
+      onExport={exportHubSession}
+      onReset={resetSession}
+    />
+  )
 
-  if (resourceMode) {
-    const pl = Number(totalSessionStats.profit) || 0
-    return (
-      <div className="hunter-resource-lite hunter-workspace-compact">
-        <div className="hunter-resource-lite-kpis">
-          <div className="hunter-resource-lite-kpi">
-            <div className="hunter-resource-lite-label">P/L (USD)</div>
-            <div
-              className="hunter-resource-lite-value"
-              style={{ color: pl >= 0 ? 'var(--success)' : 'var(--error)' }}
-            >
-              ${pl.toFixed(2)}
-            </div>
-          </div>
-          <div className="hunter-resource-lite-kpi">
-            <div className="hunter-resource-lite-label">Bets / sec</div>
-            <div className="hunter-resource-lite-value">
-              {sessionBetsPerSec > 0 ? sessionBetsPerSec.toFixed(2) : '—'}
-            </div>
-          </div>
-          <div className="hunter-resource-lite-kpi">
-            <div className="hunter-resource-lite-label">Running</div>
-            <div className="hunter-resource-lite-value">
-              {runningCount} / {maxParallelClamped}
-            </div>
-          </div>
-        </div>
-        <div className="hunter-resource-lite-actions">
-          <Button
-            onClick={startAllRunners}
-            variant="primary"
-            title="Enable scan + queue auto and reload challenges when needed"
-          >
-            Start auto
-          </Button>
-          <Button
-            onClick={stopAllRunners}
-            variant="danger"
-            disabled={!hasAnythingToStop}
-            title={hasAnythingToStop ? 'Stop active spins and clear queue' : 'Nothing is active'}
-          >
-            Stop All
-          </Button>
-        </div>
-        {resourceTopMultis.length > 0 ? (
-        <div className="hunter-resource-lite-multis">
-          <div className="hunter-resource-lite-multis-title">Session highest multis</div>
-          <ul className="hunter-resource-lite-multis-list">
-            {resourceTopMultis.map((row) => (
-              <li key={row.slug}>
-                <span className="hunter-resource-lite-multi-name" title={row.slug}>
-                  {row.name}
-                </span>
-                <span className="hunter-resource-lite-multi-val">{row.multi.toFixed(2)}×</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-        ) : null}
-      </div>
-    )
-  }
-
+  const matching = nextForQueue()
   return (
-    <div className="hunter-dashboard hunter-workspace" style={STYLES.container}>
-      <header className="hunter-workspace-header">
-        <div className="hunter-workspace-title">
-          <div><h2>Challenge Hunter</h2><p>Discover challenges, build your queue and monitor each run.</p></div>
-          <div className="hunter-workspace-main-actions" role="group" aria-label="Hunter run controls">
-            <Button
-              onClick={startAllRunners}
-              variant="primary"
-              title="Enable scan + queue auto and reload challenges when needed"
-            >
-              Start auto
-            </Button>
-            <Button
-              onClick={stopAllRunners}
-              variant="danger"
-              disabled={!hasAnythingToStop}
-              title={hasAnythingToStop ? 'Stop spins, scan/auto, and clear queue' : 'Nothing is active'}
-            >
-              Stop All
-            </Button>
-          </div>
-        </div>
-        <div className="hunter-workspace-toolbar" aria-label="Hunter setup and discovery">
-          <section className="hunter-workspace-toolgroup" aria-labelledby="hunter-discovery-label">
-            <h3 id="hunter-discovery-label">Discovery{lastRefresh ? <span className="hunter-workspace-updated" title="Last challenge refresh">{new Date(lastRefresh).toLocaleTimeString()}</span> : null}</h3>
-            <div className="hunter-workspace-buttons">
-              <Button onClick={refreshChallenges} variant="ghost" disabled={!accessToken} title="Reload challenge list now">
-                Refresh
-              </Button>
-              <Button
-                variant={huntEnabled ? 'secondary' : 'ghost'}
-                onClick={() => setHuntEnabled(!huntEnabled)}
-                aria-pressed={huntEnabled}
-                title={huntEnabled ? 'Stop automatic challenge scanning' : 'Enable automatic challenge scanning'}
-              >
-                {huntEnabled ? 'Scan' : 'Scan off'}
-              </Button>
-            </div>
-            <span className="hunter-workspace-caption">Refresh also queues eligible challenges.</span>
+    <div className="kit kit-split">
+      <div className="kit-main">
+        {sessionNetSpinCount > 0 && (
+          <section className="kit-panel">
+            {facts}
+            {!lean && <Chart values={sessionNetSeriesSnapshot} label={t('Ergebnis im Verlauf', 'Result over time')} />}
           </section>
-          <section className="hunter-workspace-toolgroup" aria-labelledby="hunter-queue-label">
-            <h3 id="hunter-queue-label">Queue processing</h3>
-            <div className="hunter-workspace-buttons">
-              <Button
-                variant={autoStart ? 'secondary' : 'ghost'}
-                onClick={() => setAutoStart(!autoStart)}
-                aria-pressed={autoStart}
-                title={autoStart ? 'Pause queue auto-start' : 'Process queue automatically when a slot is free'}
-              >
-                {autoStart ? 'Queue auto' : 'Queue paused'}
-              </Button>
-              <Button
-                onClick={startNextQueuedManually}
-                variant="secondary"
-                disabled={queue.length === 0 || runningCount >= maxParallelClamped}
-                title="Start exactly one queued run"
-              >
-                Start Next
-              </Button>
-            </div>
-            <span className="hunter-workspace-caption">{autoStart ? 'Queued challenges start when a parallel slot is free.' : 'Manual mode: choose when to start the next queued run.'}</span>
-          </section>
-          <section className="hunter-workspace-toolgroup hunter-workspace-setup" aria-labelledby="hunter-setup-label">
-            <h3 id="hunter-setup-label">Setup & tools</h3>
-            <div className="hunter-workspace-buttons">
-              <Button
-                variant={hunterSettingsOpen ? 'secondary' : 'ghost'}
-                onClick={() => {
-                  setHunterSettingsOpen(true)
-                  document.getElementById('hunter-workspace-filters')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                }}
-                aria-expanded={hunterSettingsOpen}
-                aria-controls="hunter-workspace-filters"
-                title="Filters, probe, runtime limits"
-              >
-                Filters & presets
-              </Button>
-              <label className="hunter-runbar-kpi hunter-runbar-parallel" title="Max parallel runs">
-                Max parallel
-                <input
-                  type="number"
-                  aria-label="Maximum parallel challenge runs"
-                  min={1}
-                  max={CHALLENGE_PARALLEL_SLIDER_MAX}
-                  value={maxParallelClamped}
-                  onChange={(e) => {
-                    const n = parseInt(e.target.value, 10)
-                    setMaxParallel(Math.min(CHALLENGE_PARALLEL_SLIDER_MAX, Math.max(1, Number.isFinite(n) ? n : 1)))
-                  }}
-                />
-              </label>
-              <div className="hunter-runbar-end hunter-workspace-tools">
-              <details className="hunter-header-tools">
-                <summary title="Clear, reset, export">Tools</summary>
-                <div className="hunter-header-tools-menu">
-                  <Button onClick={clearLogs} variant="ghost">Clear log</Button>
-                  <Button
-                    onClick={resetSession}
-                    variant="ghost"
-                    title="Reset queue, session stats, and scan state"
-                  >
-                    Reset
-                  </Button>
-                  <Button
-                    onClick={exportHubSession}
-                    variant="ghost"
-                    title="Export hub feed as JSONL — open Import analysis to review or export CSV"
-                  >
-                    Export session
-                  </Button>
-                  <TipMenu />
-                </div>
-              </details>
-              </div>
-            </div>
-            <span className="hunter-workspace-caption">Presets, currencies and runtime limits.</span>
-          </section>
-        </div>
-      </header>
-      <details
-        className="hunter-card hunter-ops-panel hunter-collapse hunter-settings-panel"
-        id="hunter-workspace-filters"
-        open={hunterSettingsOpen}
-        onToggle={(e) => setHunterSettingsOpen(e.currentTarget.open)}
-      >
-        <summary className="hunter-collapse-summary hunter-settings-summary">
-          <span className="hunter-settings-heading">
-            <span className="hunter-settings-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><path d="M4 7h6m4 0h6M4 17h10m4 0h2"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>
-            </span>
-            <span><strong>Filters & presets</strong><small>Configure presets, probe, currencies and runtime limits before a run.</small></span>
-          </span>
-          <span className="hunter-settings-toggle">{hunterSettingsOpen ? 'Collapse' : 'Configure'}</span>
-        </summary>
-        <div className="hunter-ops-accordion">
-          <section className="hunter-ops-section">
-            <button
-              type="button"
-              className="hunter-ops-section-head"
-              aria-expanded={opsSectionsOpen.presets}
-              onClick={() => setOpsSectionsOpen((prev) => ({ ...prev, presets: !prev.presets }))}
-            >
-              <span>Presets & Filters<small>Saved setups, stake range and minimum prize</small></span>
-              <span>{opsSectionsOpen.presets ? '−' : '+'}</span>
-            </button>
-            {opsSectionsOpen.presets ? (
-              <div className="hunter-ops-section-body">
-                <div style={STYLES.inputGroup}>
-                  <label style={STYLES.label}>Presets</label>
-                  <select
-                    aria-label="Hunter preset"
-                    value={presetSelectValue}
-                    onChange={(e) => {
-                      const v = e.target.value
-                      setPresetSelectValue(v)
-                      if (v) loadPresetById(v)
-                    }}
-                    style={{ ...STYLES.input, width: '100%' }}
-                  >
-                    <option value="">— Select preset —</option>
-                    {userPresets.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center', marginBottom: '0.35rem' }}>
-                  <input
-                    type="text"
-                    placeholder="Preset name"
-                    aria-label="Preset name"
-                    value={presetNameDraft}
-                    onChange={(e) => setPresetNameDraft(e.target.value)}
-                    style={{ ...STYLES.input, flex: '1 1 120px', minWidth: 0, fontSize: '0.8rem' }}
-                  />
-                  <button type="button" onClick={saveCurrentPreset} className="hunter-ops-mini-btn">
-                    Save
-                  </button>
-                  <button
-                    type="button"
-                    onClick={deleteSelectedUserPreset}
-                    disabled={!userPresets.some((p) => p.id === presetSelectValue)}
-                    title="Delete selected preset"
-                    className="hunter-ops-mini-btn"
-                    style={{ opacity: userPresets.some((p) => p.id === presetSelectValue) ? 1 : 0.5 }}
-                  >
-                    Delete
-                  </button>
-                </div>
-                <button type="button" onClick={restoreDefaultFilters} className="hunter-ops-mini-btn">
-                  Restore defaults
-                </button>
-                <div className="hunter-ops-group" style={STYLES.inputGroup}>
-                  <label style={STYLES.label}>Min Bet Range ($)</label>
-                  <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem'}}>
-                    <input
-                      type="number"
-                      step="0.01"
-                      placeholder="Min"
-                      aria-label="Minimum challenge stake (USD)"
-                      value={minMinBet}
-                      onChange={e => {
-                        const v = parseFloat(e.target.value)
-                        setMinMinBet(Number.isNaN(v) ? 0 : v)
-                      }}
-                      style={{...STYLES.input, width: '100%'}}
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      placeholder="Max"
-                      aria-label="Maximum challenge stake (USD)"
-                      value={maxMinBet}
-                      onChange={e => {
-                        const v = parseFloat(e.target.value)
-                        setMaxMinBet(Number.isNaN(v) ? 0 : v)
-                      }}
-                      style={{...STYLES.input, width: '100%'}}
-                    />
-                  </div>
-                </div>
-                <div className="hunter-ops-group" style={STYLES.inputGroup}>
-                  <label style={STYLES.label}>Min Prize ($)</label>
-                  <input
-                    type="number"
-                    step="1"
-                    aria-label="Minimum challenge prize (USD)"
-                    value={minPrizeUsd}
-                    onChange={e => {
-                      const v = parseFloat(e.target.value)
-                      setMinPrizeUsd(Number.isNaN(v) ? 0 : v)
-                    }}
-                    style={STYLES.input}
-                  />
-                </div>
-              </div>
-            ) : null}
-          </section>
-
-          <section className="hunter-ops-section">
-            <button
-              type="button"
-              className="hunter-ops-section-head"
-              aria-expanded={opsSectionsOpen.local}
-              onClick={() => setOpsSectionsOpen((prev) => ({ ...prev, local: !prev.local }))}
-            >
-              <span>Local Challenge<small>Create a challenge with your own target</small></span>
-              <span>{opsSectionsOpen.local ? '−' : '+'}</span>
-            </button>
-            {opsSectionsOpen.local ? (
-              <div className="hunter-ops-section-body">
-                <div className="hunter-ops-group" style={STYLES.inputGroup}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
-                    <label style={STYLES.label}>Create Local Challenge</label>
-                    <button
-                      type="button"
-                      aria-expanded={localChallengeExpanded}
-                      onClick={() => setLocalChallengeExpanded((prev) => !prev)}
-                      className="hunter-ops-mini-btn"
-                    >
-                      {localChallengeExpanded ? 'Collapse' : 'Expand'}
-                    </button>
-                  </div>
-                  {localChallengeExpanded ? (
-                    <div style={{ display: 'grid', gap: '0.4rem' }}>
-                      <input
-                        type="text"
-                        aria-label="Local challenge slot search"
-                        value={localChallengeSlotSearch}
-                        onChange={(e) => setLocalChallengeSlotSearch(e.target.value)}
-                        placeholder="Search slot (name/slug)"
-                        style={{ ...STYLES.input, width: '100%' }}
-                      />
-                      <select
-                        aria-label="Local challenge slot"
-                        value={localChallengeSlotSlug}
-                        onChange={(e) => setLocalChallengeSlotSlug(e.target.value)}
-                        style={{ ...STYLES.input, width: '100%' }}
-                      >
-                        <option value="">— Select slot —</option>
-                        {localChallengeSlotOptions.map((s) => (
-                          <option key={s.slug} value={s.slug}>
-                            {s.name || s.slug}
-                          </option>
-                        ))}
-                      </select>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.4rem' }}>
-                        <div>
-                          <label style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Target Multiplier (x)</label>
-                          <input
-                            type="number"
-                            step="0.1"
-                            min="1.1"
-                            aria-label="Local challenge target multiplier"
-                            value={localChallengeTargetMulti}
-                            onChange={(e) => setLocalChallengeTargetMulti(e.target.value)}
-                            style={{ ...STYLES.input, width: '100%' }}
-                          />
-                        </div>
-                        <div>
-                          <label style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Min Bet ($)</label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0.01"
-                            aria-label="Local challenge minimum stake (USD)"
-                            value={localChallengeMinBetUsd}
-                            onChange={(e) => setLocalChallengeMinBetUsd(e.target.value)}
-                            style={{ ...STYLES.input, width: '100%' }}
-                          />
-                        </div>
-                      </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '0.4rem', alignItems: 'center' }}>
-                        <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                          Win amount is not required for local challenges.
-                        </div>
-                        <Button
-                          size="small"
-                          onClick={createLocalChallenge}
-                          title="Create a local challenge card and add it directly to queue"
-                        >
-                          Create
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
-          </section>
-
-          <section className="hunter-ops-section">
-            <button
-              type="button"
-              className="hunter-ops-section-head"
-              aria-expanded={opsSectionsOpen.runtime}
-              onClick={() => setOpsSectionsOpen((prev) => ({ ...prev, runtime: !prev.runtime }))}
-            >
-              <span>Runtime & Limits<small>Wallet, target currency, probe and stop rules</small></span>
-              <span>{opsSectionsOpen.runtime ? '−' : '+'}</span>
-            </button>
-            {opsSectionsOpen.runtime ? (
-              <div className="hunter-ops-section-body">
-                <div className="hunter-ops-group" style={STYLES.inputGroup}>
-                  <label style={STYLES.label}>Allowed Currencies</label>
-                  <div style={{display: 'flex', flexDirection: 'column', gap: '0.5rem'}}>
-                    {isEuGoldCoins ? (
-                      <div>
-                        <label style={{fontSize: '0.7rem', color: 'var(--text-muted)'}}>Currency (GC / SC)</label>
-                        <select
-                          aria-label="Hunter wallet currency (GC / SC)"
-                          value={isEuGoldCoinCode(sourceCurrency) ? sourceCurrency : 'sweeps'}
-                          onChange={(e) => {
-                            const v = e.target.value
-                            setSourceCurrency(v)
-                            setTargetCurrency(v)
-                          }}
-                          style={STYLES.input}
-                          title="Stake.eu: one wallet currency"
-                        >
-                          {euCurrencyOptions.map((c) => (
-                            <option key={c.value} value={c.value}>{c.label}</option>
-                          ))}
-                        </select>
-                      </div>
-                    ) : (
-                      <>
-                        <div>
-                          <label style={{fontSize: '0.7rem', color: 'var(--text-muted)'}}>Source (Crypto)</label>
-                          <select
-                            aria-label="Hunter source currency"
-                            value={
-                              cryptoOptions.some((c) => c.value === sourceCurrency)
-                                ? sourceCurrency
-                                : (cryptoOptions[0]?.value || DEFAULT_HUNTER_FILTERS.sourceCurrency)
-                            }
-                            onChange={e => setSourceCurrency(e.target.value)}
-                            style={STYLES.input}
-                          >
-                            {cryptoOptions.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
-                          </select>
-                        </div>
-                        <div>
-                          <label style={{fontSize: '0.7rem', color: 'var(--text-muted)'}}>Target (Fiat/Display)</label>
-                          <select
-                            aria-label="Hunter target currency"
-                            value={
-                              [...fiatOptions, ...cryptoOptions].some((c) => c.value === targetCurrency)
-                                ? targetCurrency
-                                : DEFAULT_HUNTER_FILTERS.targetCurrency
-                            }
-                            onChange={e => setTargetCurrency(e.target.value)}
-                            style={STYLES.input}
-                          >
-                            {fiatOptions.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
-                            <option disabled>--- Crypto ---</option>
-                            {cryptoOptions.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
-                          </select>
-                        </div>
-                        <label
-                          style={{
-                            display: 'flex',
-                            alignItems: 'flex-start',
-                            gap: '0.4rem',
-                            fontSize: '0.75rem',
-                            color: 'var(--text-muted)',
-                            cursor: 'pointer',
-                            marginTop: '0.25rem',
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={autoOptimalTargetCurrency}
-                            onChange={(e) => setAutoOptimalTargetCurrency(e.target.checked)}
-                            style={{ marginTop: '0.1rem' }}
-                          />
-                          <span>Auto target currency</span>
-                        </label>
-                      </>
-                    )}
-                  </div>
-                </div>
-                <div className="hunter-ops-group" style={STYLES.inputGroup}>
-                  <label style={STYLES.label}>Max Parallel Slots ({CHALLENGE_PARALLEL_SLIDER_MAX} max)</label>
-                  <div style={{display: 'flex', alignItems: 'center', gap: '0.5rem'}}>
-                    <input
-                      type="range"
-                      aria-label="Maximum parallel challenge slots"
-                      min={1}
-                      max={CHALLENGE_PARALLEL_SLIDER_MAX}
-                      step={1}
-                      value={maxParallelClamped}
-                      onChange={(e) =>
-                        setMaxParallel(Math.min(CHALLENGE_PARALLEL_SLIDER_MAX, Math.max(1, parseInt(e.target.value, 10) || 1)))
-                      }
-                      style={{ flex: 1 }}
-                    />
-                    <span style={{ fontSize: '0.8rem', minWidth: 28, textAlign: 'right' }}>
-                      {maxParallelClamped}
-                    </span>
-                  </div>
-                </div>
-                <div className="hunter-ops-group" style={STYLES.inputGroup}>
-                  <label style={STYLES.label}>Stop Loss (USD)</label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    autoComplete="off"
-                    placeholder="0 = off"
-                    aria-label="Stop loss (USD)"
-                    value={stopLossStr}
-                    onChange={(e) => {
-                      const raw = e.target.value
-                      if (!isUsdLimitInputCharsOk(raw)) return
-                      setStopLossStr(raw)
-                      setStopLoss(parseUsdLimitInput(raw))
-                    }}
-                    onBlur={() => {
-                      const v = parseUsdLimitInput(stopLossStr)
-                      setStopLoss(v)
-                      setStopLossStr(usdLimitToInputStr(v))
-                    }}
-                    style={STYLES.input}
-                  />
-                </div>
-                <div className="hunter-ops-group" style={STYLES.inputGroup}>
-                  <label style={STYLES.label}>Stop Profit (USD)</label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    autoComplete="off"
-                    placeholder="0 = off"
-                    aria-label="Stop profit (USD)"
-                    value={stopProfitStr}
-                    onChange={(e) => {
-                      const raw = e.target.value
-                      if (!isUsdLimitInputCharsOk(raw)) return
-                      setStopProfitStr(raw)
-                      setStopProfit(parseUsdLimitInput(raw))
-                    }}
-                    onBlur={() => {
-                      const v = parseUsdLimitInput(stopProfitStr)
-                      setStopProfit(v)
-                      setStopProfitStr(usdLimitToInputStr(v))
-                    }}
-                    style={STYLES.input}
-                  />
-                </div>
-              </div>
-            ) : null}
-          </section>
-        </div>
-      </details>
-
-      <nav className="hunter-workspace-steps" aria-label="Hunter workflow">
-        <a href="#hunter-found-challenges"><span className="hunter-workspace-step-number">01</span><span><strong>Find challenges</strong><small>{challenges.length} loaded</small></span><span aria-hidden="true">→</span></a>
-        <a href="#hunter-workspace-queue"><span className="hunter-workspace-step-number">02</span><span><strong>Build your queue</strong><small>{queue.length} queued</small></span><span aria-hidden="true">→</span></a>
-        <a href="#hunter-workspace-monitor"><span className="hunter-workspace-step-number">03</span><span><strong>Monitor runs</strong><small>{runningCount} running · {maxParallelClamped} parallel limit</small></span><span aria-hidden="true">→</span></a>
-      </nav>
-
-      <details id="hunter-found-challenges" className="hunter-found-panel hunter-collapse" open>
-        <summary className="hunter-collapse-summary hunter-found-summary">
-          <span className="hunter-found-summary-title">
-            Found challenges
-            <span className="hunter-collapse-hint" style={{ marginLeft: '0.5rem' }}>
-              {visibleChallenges.length} / {challenges.length}
-            </span>
-          </span>
-          <span className="hunter-collapse-hint">Click row to queue</span>
-        </summary>
-        <div className="hunter-found-toolbar">
-          <input
-            type="search"
-            value={challengeSearch}
-            onChange={(e) => setChallengeSearch(e.target.value)}
-            placeholder="Search slot by name or slug"
-            style={{ ...STYLES.input, minWidth: 220, flex: '1 1 280px' }}
-            aria-label="Search challenge slot"
+        )}
+        {runsPanel}
+        {queueRows.length > 0 && (
+          <HunterQueue
+            rows={queueRows}
+            full={runningCount >= maxParallelClamped}
+            currencies={isEuGoldCoins ? null : hunterTargetCurrencyOptions}
+            onCurrency={setQueuedCurrency}
+            onStart={startQueued}
+            onRemove={removeQueued}
+            onClear={clearQueue}
+            difficulty={difficultyByChallengeId}
+            difficultyLoading={difficultyLoadingIds}
+            onAnalyze={requestChallengeDifficulty}
           />
-          <select
-            value={challengeSort}
-            onChange={(e) => setChallengeSort(e.target.value)}
-            style={{ ...STYLES.input, minWidth: 200, flex: '0 0 auto' }}
-            aria-label="Sort found challenges"
-          >
-            <option value="prize-desc">Prize: high to low</option>
-            <option value="prize-asc">Prize: low to high</option>
-            <option value="stake-desc">Stake: high to low</option>
-            <option value="stake-asc">Stake: low to high</option>
-            <option value="target-desc">Target: high to low</option>
-            <option value="target-asc">Target: low to high</option>
-            <option value="difficulty-easy">Difficulty: easy first</option>
-            <option value="difficulty-hard">Difficulty: hard first</option>
-          </select>
-        </div>
-        <div className="hunter-found-body" ref={foundScrollRef}>
-          {sortedFoundChallenges.length === 0 ? (
-            <div style={{ padding: '0.75rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              {challengeSearch.trim()
-                ? `No challenges match "${challengeSearch}".`
-                : 'No challenges loaded yet. Use Refresh above to load the list, or enable Scan to keep discovering automatically.'}
-            </div>
-          ) : (
-            <div
-              className="hunter-found-grid"
-              style={{
-                height: `${foundRowVirtualizer.getTotalSize()}px`,
-                width: '100%',
-                position: 'relative',
-              }}
-            >
-              {foundRowVirtualizer.getVirtualItems().map((virtualRow) => {
-                const c = sortedFoundChallenges[virtualRow.index]
-                if (!c) return null
-                const meta = getChallengeMeta(c)
-                return (
-                  <div
-                    key={c.id}
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      width: '100%',
-                      transform: `translateY(${virtualRow.start}px)`,
-                    }}
-                  >
-                    {renderFoundChallengeRow(c, meta)}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </div>
-      </details>
-
-      <div className="hunter-grid">
-        <div className="hunter-sidebar">
-          <div className="hunter-ops-surface">
-          <div id="hunter-workspace-queue" className="hunter-card hunter-ops-queue" style={{ flex: '1 1 auto', display: 'flex', flexDirection: 'column', minHeight: 160, maxHeight: 360 }}>
-            <div className="hunter-workspace-section-heading"><span className="hunter-workspace-step-number">02</span><div><h3 className="hunter-section-title">Queue <span>{queue.length}</span></h3><p>Prepared challenges, in the order they will start.</p></div></div>
-            <div style={{ overflowY: 'auto', flex: 1 }}>
-              {queue.map((item) => {
-                const q = normalizeQueueItem(item)
-                const c = challenges.find((ch) => ch.id === q.challengeId)
-                return c ? renderChallengeCard(c, true, null, true, item) : null
-              })}
-              {queue.length === 0 && (
-                <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>
-                  Your queue is empty. Choose a challenge in Found challenges above; then use Start Next for one run or Start auto for automatic processing.
-                </div>
-              )}
-            </div>
-          </div>
-
-          </div>
-        </div>
-
-        <div id="hunter-workspace-monitor" className="hunter-main">
-          <div className="hunter-workspace-section-heading"><span className="hunter-workspace-step-number">03</span><div><h3 className="hunter-section-title">Run monitor</h3><p>Review progress and manage each challenge run.</p></div></div>
-          <div className="hunter-status-bar">
-            <div style={{display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem'}}>
-              <span style={{color: 'var(--text-muted)'}}>Running</span>
-              <span className="hunter-meta">{runningCount} / {maxParallelClamped}</span>
-            </div>
-            <div style={{display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem'}}>
-              <span style={{color: 'var(--text-muted)'}}>Queue</span>
-              <span className="hunter-meta">{queue.length}</span>
-            </div>
-            <div style={{display: 'flex', flexWrap: 'wrap', gap: '0.35rem'}}>
-              {activeRunList.slice(0, 6).map((run) => (
-                <span
-                  key={run.id}
-                  className="hunter-pill"
-                  title={run.runCurrency ? `${run.slotName} · ${run.runCurrency}` : run.slotName}
-                >
-                  {run.runCurrency ? `${run.slotName} · ${String(run.runCurrency).toUpperCase()}` : run.slotName}
-                </span>
-              ))}
-              {activeRunList.length > 6 && (
-                <span style={{fontSize: '0.7rem', color: 'var(--text-muted)'}}>+{activeRunList.length - 6}</span>
-              )}
-            </div>
-          </div>
-          {activeRunList.length === 0 ? (
-            <div className="hunter-empty">
-              No runs yet. <br/>
-              Add a challenge to the queue, review its target and currency, then choose <strong>Start Next</strong> or <strong>Start auto</strong>.
-            </div>
-          ) : (
-            <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem'}}>
-              {activeRunList.map((run) => {
-                const ch = challenges.find((x) => x.id === run.challengeId)
-                const prizeLine = ch ? formatChallengePrize(ch) : { main: run.prizeDisplay ?? '—', hint: run.prizeHint ?? null }
-                return (
-                  <HunterRunCard
-                    key={run.id}
-                    run={run}
-                    prizeLine={prizeLine}
-                    targetCurrency={targetCurrency}
-                    rates={rates}
-                    bestMultiBySlot={bestMultiBySlot}
-                    onLog={log}
-                    onSeedResetChange={(runId, n) => {
-                      patchActiveRunInRef(runId, { stakeRgsSeedResetEvery: n })
-                      scheduleActiveRunsUiFlush({ immediate: true })
-                    }}
-                    onStopRun={stopRunByRunId}
-                    onRestartRun={restartRunByRunId}
-                    onRemoveRun={removeRun}
-                  />
-                )
-              })}
-            </div>
-          )}
-
-          <details className="hunter-collapse">
-            <summary className="hunter-collapse-summary">
-              <span>Session stats</span>
-              <span className="hunter-collapse-hint">
-                P/L ${totalSessionStats.profit.toFixed(2)}
-              </span>
-            </summary>
-          <div className="hunter-kpi-segments">
-            <div className="hunter-kpi-segment">
-              <div className="hunter-kpi-label">Wagered (USD)</div>
-              <div className="hunter-kpi-value">${totalSessionStats.wagered.toFixed(2)}</div>
-            </div>
-            <div className="hunter-kpi-segment">
-              <div className="hunter-kpi-label">Payout (USD)</div>
-              <div className="hunter-kpi-value">${totalSessionStats.payout.toFixed(2)}</div>
-            </div>
-            <div className="hunter-kpi-segment">
-              <div className="hunter-kpi-label">Profit (USD)</div>
-              <div className="hunter-kpi-value" style={{ color: totalSessionStats.profit >= 0 ? 'var(--success)' : 'var(--error)' }}>
-                ${totalSessionStats.profit.toFixed(2)}
-              </div>
-            </div>
-            <div className="hunter-kpi-segment">
-              <div className="hunter-kpi-label">Bets / sec</div>
-              <div
-                className="hunter-kpi-value"
-                title={
-                  sessionNetSpinCount > 0
-                    ? `Session average · ${sessionNetSpinCount} bets since first spin`
-                    : 'Session average since first spin'
-                }
-              >
-                {sessionBetsPerSec > 0 ? sessionBetsPerSec.toFixed(2) : '—'}
-              </div>
-            </div>
-          </div>
-
-          {ENABLE_SESSION_NET_CHART && (
-            <div
-              className="hunter-net-chart"
-              style={{
-                marginTop: '0.5rem',
-                padding: '0.6rem 0.7rem',
-                border: '1px solid var(--border)',
-                borderRadius: 'var(--radius-sm)',
-                background: 'var(--bg-elevated)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '0.25rem' }}>
-                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>Profit trend (session)</div>
-                <div
-                  style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}
-                  title={
-                    sessionNetSpinCount > PROFIT_CHART_CAPACITY
-                      ? `Session: ${sessionNetSpinCount} spins · chart window: last ${PROFIT_CHART_CAPACITY}`
-                      : 'Session spin count'
-                  }
-                >
-                  {Math.max(0, sessionNetSpinCount)} Spins
-                  {sessionNetSpinCount > PROFIT_CHART_CAPACITY ? (
-                    <span style={{ opacity: 0.75 }}> · last {PROFIT_CHART_CAPACITY} in chart</span>
-                  ) : null}
-                </div>
-              </div>
-              <div style={{ width: '100%' }} title={`Current net: $${netUsd.toFixed(2)}`} data-series-version={sessionNetSeriesVersion}>
-                <OriginalsProfitChart
-                  chartData={profitsToChartData(sessionNetSeriesSnapshot)}
-                  height={188}
-                  domainResetKey={sessionChartDomainKey}
-                  betIndexStart={sessionChartBetRange.start}
-                  betIndexEnd={sessionChartBetRange.end}
-                  fillArea={false}
-                  compact
-                />
-              </div>
-            </div>
-          )}
+        )}
+        <FoundChallenges
+          challenges={challenges}
+          view={viewChallenge}
+          loading={loading}
+          error={loadError}
+          lastRefresh={lastRefresh}
+          onRefresh={refreshChallenges}
+          matching={matching.length}
+          onQueueMatching={() => addToQueue(matching)}
+          onQueue={(c) => addToQueue([c])}
+          onOpenSlot={onSelectChallenge ? openInSlots : null}
+          difficulty={difficultyByChallengeId}
+          difficultyLoading={difficultyLoadingIds}
+          onAnalyze={requestChallengeDifficulty}
+        />
+        {!lean && (
+          <details className="kit-panel kit-fold" onToggle={(e) => setOpenPanel((prev) => ({ ...prev, feed: e.target.open }))}>
+            <summary>{t('Spins und Treffer', 'Spins and hits')}</summary>
+            {openPanel.feed && <HunterFeed />}
           </details>
-
-          <details className="hunter-collapse">
-            <summary className="hunter-collapse-summary">
-              <span>Log</span>
-              <span className="hunter-collapse-hint">{logs.length} lines</span>
-            </summary>
-          <div
-            className="hunter-log"
-            onMouseDown={(e) => e.stopPropagation()}
-            onContextMenu={(e) => {
-              const sel = window.getSelection?.()
-              const selected = sel && !sel.isCollapsed ? String(sel) : ''
-              const lineEl = e.target instanceof Element ? e.target.closest('.hunter-log-line') : null
-              const text = (selected || lineEl?.textContent || '').trim()
-              if (!text) return
-              e.preventDefault()
-              void navigator.clipboard.writeText(text)
-            }}
-          >
-            {logs.map((l, i) => (
-              <div key={i} className="hunter-log-line">{l}</div>
-            ))}
-          </div>
+        )}
+        <details className="kit-panel kit-fold" onToggle={(e) => setOpenPanel((prev) => ({ ...prev, live: e.target.open }))}>
+          <summary>{t('Live-Einsätze auf Stake', 'Live bets on Stake')}</summary>
+          {openPanel.live && <LiveHouseBetsPanel accessToken={accessToken} />}
+        </details>
+        {logs.length > 0 && (
+          <details className="kit-panel kit-fold">
+            <summary>{t('Protokoll', 'Log')}</summary>
+            <pre className="kit-log kit-scroll">{logs.join('\n')}</pre>
           </details>
-        </div>
+        )}
       </div>
-
-
+      {settingsPanel}
     </div>
   )
 }

@@ -852,13 +852,6 @@ function clearAllBetLogs(): void {
   }
 }
 
-// Keep in sync with stakeChallenges.js — Stake rejects the former `isAcp` argument.
-const LOGGER_CURRENCY_CONFIG_QUERY = `query CurrencyConfiguration {
-  currencyConfiguration {
-    baseRates { currency baseRate }
-  }
-}`;
-
 const APP_DISPLAY_NAME = 'swqbot';
 const FRAMELESS_CHROME = process.platform === 'win32' || process.platform === 'linux';
 const WINDOW_BACKGROUND = '#0c0d10';
@@ -1856,84 +1849,13 @@ ipcMain.handle('get-stake-ws-url', async () => {
     return origin.replace(/^https/, 'wss') + '/_api/websockets';
 });
 
-ipcMain.handle('logger-fetch-currency-rates', async () => {
-    try {
-        const sessionStatus = await ensureValidStakeSession(false);
-        throwIfSessionInvalid(sessionStatus);
-        const origin = sessionStatus.origin;
-        const res = await fetch(`${origin}/_api/graphql`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Cookie: sessionStatus.cookieHeader || '',
-                'User-Agent': sessionStatus.userAgent || 'Mozilla/5.0',
-                'x-access-token': sessionStatus.sessionToken || '',
-                Origin: origin,
-                Referer: origin + '/',
-            },
-            body: JSON.stringify({
-                query: LOGGER_CURRENCY_CONFIG_QUERY,
-                variables: {},
-            }),
-        });
-        if (!res.ok) return {};
-        const json = await res.json();
-        const baseRates = json?.data?.currencyConfiguration?.baseRates;
-        if (!Array.isArray(baseRates)) return {};
-        const map: Record<string, number> = {};
-        for (const r of baseRates) {
-            const code = String(r?.currency || '').toLowerCase();
-            const usdRate = Number(r?.baseRate);
-            if (code && Number.isFinite(usdRate) && usdRate > 0) map[code] = usdRate;
-        }
-        return map;
-    } catch (error) {
-        console.error('[logger-fetch-currency-rates] failed:', error);
-        return {};
-    }
-});
-
 ipcMain.handle('sport-won-archive-load', (_event, userName: unknown) =>
     loadWonSportBets(app.getPath('userData'), userName));
 
 ipcMain.handle('sport-won-archive-save', (_event, userName: unknown, entries: unknown, onlyMissing?: unknown) =>
     saveWonSportBets(app.getPath('userData'), userName, entries, onlyMissing));
 
-ipcMain.handle('logger-save-bet', async () => {
-    /** Background houseBet logging disabled — use Challenge Hub export + Logger import. */
-    return null;
-});
-
-ipcMain.handle('logger-load-bet-logs', async (_event, options: { limit?: number; fromDate?: string; toDate?: string } = {}) => {
-    const dir = getBetLogsDir();
-    const files = (fs.readdirSync(dir) || []).filter((f) => f.endsWith('.jsonl')).sort().reverse();
-    const limitRaw = Number(options.limit);
-    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : Number.MAX_SAFE_INTEGER;
-    const fromDate = options.fromDate;
-    const toDate = options.toDate;
-    const bets: any[] = [];
-    for (const file of files) {
-        const dateStr = file.replace('bets-', '').replace('.jsonl', '');
-        if (fromDate && dateStr < fromDate) continue;
-        if (toDate && dateStr > toDate) continue;
-        const filePath = path.join(dir, file);
-        const content = fs.readFileSync(filePath, 'utf8');
-        const lines = content.trim().split('\n').filter(Boolean);
-        for (let i = lines.length - 1; i >= 0 && bets.length < limit; i--) {
-            try {
-                bets.push(JSON.parse(lines[i]));
-            } catch {
-                // ignore broken lines
-            }
-        }
-        if (bets.length >= limit) break;
-    }
-    return bets.reverse();
-});
-
-ipcMain.handle('logger-get-logs-dir', () => getBetLogsDir());
-
-ipcMain.handle('logger-export-bet-logs', async (_event, bets: any[]) => {
+ipcMain.handle('export-spins', async (_event, bets: any[]) => {
     if (!Array.isArray(bets) || bets.length === 0) return { ok: false, error: 'Keine Daten zum Exportieren' };
     const { filePath } = await dialog.showSaveDialog({
         title: 'Wetten exportieren',
@@ -1944,47 +1866,6 @@ ipcMain.handle('logger-export-bet-logs', async (_event, bets: any[]) => {
     const lines = bets.map((b) => JSON.stringify(b)).join('\n') + (bets.length ? '\n' : '');
     fs.writeFileSync(filePath, lines, 'utf8');
     return { ok: true, path: filePath };
-});
-
-ipcMain.handle('logger-import-bet-logs', async () => {
-    const { filePaths } = await dialog.showOpenDialog({
-        title: 'Wetten importieren',
-        filters: [{ name: 'JSONL (HouseBets)', extensions: ['jsonl'] }],
-        properties: ['openFile'],
-    });
-    if (!filePaths?.length) return { ok: false, cancelled: true, bets: [] };
-    const content = fs.readFileSync(filePaths[0], 'utf8');
-    const lines = content.trim().split('\n').filter(Boolean);
-    const bets: any[] = [];
-    for (const line of lines) {
-        try {
-            const entry = JSON.parse(line);
-            if (entry && (entry.houseId != null || entry.iid != null || entry.betId != null || entry.receivedAt != null)) bets.push(entry);
-        } catch {
-            // ignore broken lines
-        }
-    }
-    if (bets.length === 0) return { ok: true, bets: [], saved: false };
-    return { ok: true, bets, saved: false };
-});
-
-ipcMain.handle('logger-delete-all-bet-logs', async () => {
-    try {
-        const dir = getBetLogsDir();
-        const files = (fs.readdirSync(dir) || []).filter((f) => f.endsWith('.jsonl'));
-        let deleted = 0;
-        for (const file of files) {
-            try {
-                fs.unlinkSync(path.join(dir, file));
-                deleted++;
-            } catch {
-                // ignore locked files
-            }
-        }
-        return { ok: true, deleted };
-    } catch (error: any) {
-        return { ok: false, error: error?.message || String(error) };
-    }
 });
 
 function stakeGraphqlOperationType(queryStr: string): 'query' | 'mutation' {

@@ -305,16 +305,6 @@ ${SportFixtureDataMatch}`;
 // --- Queries ---
 
 export const Queries = {
-  CurrencyConfiguration: `query CurrencyConversionRate {
-    info {
-      currencies {
-        name
-        usd: value(fiatCurrency: usd)
-        eur: value(fiatCurrency: eur)
-      }
-    }
-  }`,
-
   UserDetails: `query UserDetails { user { id name } }`,
 
   VipProgressMeta: `query VipProgressMeta {

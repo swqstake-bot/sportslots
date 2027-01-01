@@ -2,21 +2,9 @@ import type { OriginalsWorkbenchOptions } from '../schema/workbenchOptions'
 import { workbenchOptionsToProfile } from './workbenchStops'
 import { runProfile, type ProfileRunnerCallbacks } from '../profileRunner/runProfile'
 import { runTurboProfile } from '../profileRunner/runTurboProfile'
-import { normalizeTurboSettings } from './turboConfig'
-import type { WorkbenchSettings } from '../workbench/workbenchStorage'
+import { isSequential, isTurboCompatibleGame, normalizeTurboSettings } from './turboConfig'
+import { getT } from '../../../../../i18n/useT'
 import type { SessionSignal } from './sessionSignal'
-
-export type WorkbenchSessionSettings = Pick<
-  WorkbenchSettings,
-  | 'clientSeed'
-  | 'maxFiatBetSize'
-  | 'turboMode'
-  | 'turboFireIntervalMs'
-  | 'turboMaxInFlight'
-  | 'requestInterval'
-  | 'forceRestartDelaySeconds'
-  | 'requestIntervalRateLimitIncrement'
->
 
 export type OriginalsSessionCallbacks = ProfileRunnerCallbacks & {
   onComboComplete?: () => void
@@ -38,14 +26,12 @@ export async function runOriginalsSession(
     profileOpts._workbenchSettings = options._workbenchSettings
   }
 
-  const turboOn = Boolean(options._workbenchSettings?.turboMode)
-  const wantsB2b =
-    String(options.onWin || '').toLowerCase() === 'b2b' ||
-    (options.targetSelectionMode === 'combo' && (options.comboParts?.length ?? 0) > 0)
-  if (turboOn && wantsB2b) {
-    callbacks.onLog?.('B2B active — turbo disabled (parallel bets cannot chain wins).')
+  const turboOn = Boolean(options._workbenchSettings?.turboMode) && isTurboCompatibleGame(String(options.game ?? 'dice'))
+  const sequential = isSequential(options)
+  if (turboOn && sequential) {
+    callbacks.onLog?.(getT()('Läuft ohne Turbo, weil die Einstellungen vom letzten Ergebnis abhängen.', 'Running without Turbo, because the settings depend on the last result.'))
   }
-  if (turboOn && !wantsB2b) {
+  if (turboOn && !sequential) {
     const ws = options._workbenchSettings!
     const turbo = normalizeTurboSettings({
       fireIntervalMs: ws.turboFireIntervalMs,
@@ -64,90 +50,4 @@ export async function runOriginalsSession(
   }
 
   await runProfile(profileOpts, currency, callbacks, signal, usdRates, accessToken)
-}
-
-export async function runManualOriginalsBet(
-  game: string,
-  amountUsd: number,
-  currency: string,
-  options: OriginalsWorkbenchOptions,
-  usdRates?: Record<string, number>
-): Promise<{
-  payout?: number
-  multi?: number
-  error?: string
-  win?: boolean
-  kenoPicks?: number[]
-  kenoDrawn?: number[]
-  kenoHits?: number
-  diceTarget?: number
-  diceResult?: number
-  limboTarget?: number
-  limboResult?: number
-  minesCount?: number
-  diamondsCount?: number
-  minesSelected?: number[]
-  minesLocations?: number[]
-  hiloCards?: string
-  hiloRank?: string
-  hiloSuit?: string
-}> {
-  const signal: SessionSignal = { cancelled: false, paused: false }
-  let result: {
-    payout?: number
-    multi?: number
-    error?: string
-    win?: boolean
-    kenoPicks?: number[]
-    kenoDrawn?: number[]
-    kenoHits?: number
-    diceTarget?: number
-    diceResult?: number
-    limboTarget?: number
-    limboResult?: number
-    minesCount?: number
-    diamondsCount?: number
-    minesSelected?: number[]
-    minesLocations?: number[]
-    hiloCards?: string
-    hiloRank?: string
-    hiloSuit?: string
-  } = {}
-  const profileOpts = workbenchOptionsToProfile({ ...options, game, initialBetSize: amountUsd, betSize: amountUsd })
-  profileOpts.numberOfBets = 1
-  profileOpts._workbench = true
-  profileOpts._workbenchOptions = { ...options, game, initialBetSize: amountUsd, betSize: amountUsd }
-  await runProfile(
-    profileOpts,
-    currency,
-    {
-      onBetPlaced: (r) => {
-        if (r.error) result = { error: r.error }
-        else {
-          result = {
-            payout: r.payoutUsd,
-            multi: r.multi,
-            win: r.win,
-            kenoPicks: r.kenoPicks,
-            kenoDrawn: r.kenoDrawn,
-            kenoHits: r.kenoHits,
-            diceTarget: r.diceTarget,
-            diceResult: r.diceResult,
-            limboTarget: r.limboTarget,
-            limboResult: r.limboResult,
-            minesCount: r.minesCount,
-            diamondsCount: r.diamondsCount,
-            minesSelected: r.minesSelected,
-            minesLocations: r.minesLocations,
-            hiloCards: r.hiloCards,
-            hiloRank: r.hiloRank,
-            hiloSuit: r.hiloSuit,
-          }
-        }
-      },
-    },
-    signal,
-    usdRates
-  )
-  return result
 }

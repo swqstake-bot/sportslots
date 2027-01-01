@@ -123,19 +123,6 @@ export function topUpIntervalMsFromMeta(topUp) {
 }
 
 /**
- * Milliseconds until top-up is claimable again from lastClaim + interval.
- * @param {string | null | undefined} lastClaim
- * @param {number} intervalMs
- */
-export function topUpCooldownRemainingMs(lastClaim, intervalMs = TOPUP_SOFT_COOLDOWN_MS) {
-  if (!lastClaim) return 0
-  const t = Date.parse(String(lastClaim))
-  if (!Number.isFinite(t)) return 0
-  const readyAt = t + Math.max(0, Number(intervalMs) || 0)
-  return Math.max(0, readyAt - Date.now())
-}
-
-/**
  * Absolute ready-at timestamp from lastClaim + interval, or 0 if unknown.
  * @param {string | null | undefined} lastClaim
  * @param {number | null | undefined} intervalMs

@@ -9,7 +9,7 @@ export interface WorkspaceDestination {
   slotInstanceId?: string
 }
 
-export type WorkspaceIconName = 'overview' | 'casino' | 'sports' | 'challenges' | 'analysis' | 'settings'
+export type WorkspaceIconName = 'overview' | 'casino' | 'sports' | 'challenges' | 'settings'
 
 export interface WorkspaceNavigationItem {
   id: string
@@ -46,10 +46,6 @@ export const WORKSPACE_NAVIGATION: WorkspaceNavigationItem[] = [
       { id: 'hunter', label: 'Hunter', destination: { view: 'casino', casinoMode: 'challengeHub' } },
       { id: 'promotions', label: 'Promotions', destination: { view: 'casino', casinoMode: 'promotions' } },
     ],
-  },
-  {
-    id: 'analysis', label: 'Import analysis', icon: 'analysis', destination: { view: 'logger' },
-    description: 'Import a session file to inspect and export its bets.',
   },
 ]
 

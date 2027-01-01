@@ -8,6 +8,7 @@ import {
 import { useUserStore } from '../../../../../store/userStore'
 import { useStakeSiteStore } from '../../../../../store/stakeSiteStore'
 import { formatWalletBalanceAmount } from '../../../../../utils/walletBalance'
+import { useT } from '../../../../../i18n/useT'
 
 interface WorkbenchCurrencySelectProps {
   value: string
@@ -32,6 +33,7 @@ export default function WorkbenchCurrencySelect({
   compact,
   showBalances = false,
 }: WorkbenchCurrencySelectProps) {
+  const t = useT()
   const balances = useUserStore((s) => s.balances)
   const availableCurrencies = useUserStore((s) => s.availableCurrencies)
   const preferredSite = useStakeSiteStore((s) => s.preferredSite)
@@ -56,17 +58,16 @@ export default function WorkbenchCurrencySelect({
     : pickDefaultCurrency(options, value, preferredSite)
 
   return (
-    <label className={`originals-currency-select${compact ? ' originals-currency-select--compact' : ''}`}>
-      {!compact && <span className="originals-currency-select-label">Currency</span>}
+    <label className="pult-set-field">
+      {!compact && <span>{t('Währung', 'Currency')}</span>}
       <select
         value={selectValue}
         disabled={disabled || options.length === 0}
         onChange={(e) => onChange(e.target.value)}
-        className="originals-currency-select-input"
-        title="Bet currency"
+        title={t('Währung', 'Currency')}
       >
         {groups.crypto.length > 0 && (
-          <optgroup label="Crypto">
+          <optgroup label={t('Krypto', 'Crypto')}>
             {groups.crypto.map((c) => (
               <option key={c.value} value={c.value}>
                 {optionLabel(c.value, c.label, showBalances, balances)}
@@ -92,7 +93,7 @@ export default function WorkbenchCurrencySelect({
             ))}
           </optgroup>
         )}
-        {options.length === 0 && <option value="">No wallet</option>}
+        {options.length === 0 && <option value="">{t('Kein Guthaben', 'No balance')}</option>}
         {selectValue && !options.some((c: { value: string }) => c.value === selectValue) && !ALL_CURRENCIES.some((c) => c.value === selectValue) && (
           <option value={selectValue}>{optionLabel(selectValue, selectValue.toUpperCase(), showBalances, balances)}</option>
         )}

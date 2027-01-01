@@ -174,7 +174,7 @@ export function SlotSelectMulti({
   hideInstanceTray = false,
 }) {
   const isInstanceMode = !!onAddInstance
-  const groups = getSlotsGroupedByProvider(slots)
+  const groups = useMemo(() => getSlotsGroupedByProvider(slots), [slots])
   const initialPreset = useMemo(() => loadSlotViewPreset(), [])
   const [search, setSearch] = useState(initialPreset.search || '')
   const [providerFilter, setProviderFilter] = useState(initialPreset.providerFilter || '')
@@ -309,11 +309,16 @@ export function SlotSelectMulti({
   )
 
   const showBrowseGrid = !discoveryLanding || browseOpen
-  const applySoftCap = discoveryLanding && showBrowseGrid && !providerFilter && !debouncedSearch?.trim()
-  const cappedSlots = applySoftCap
-    ? displaySlots.slice(0, showAllCap)
+  // Nie den ganzen Katalog zeichnen (mehrere tausend Kacheln). Ausgewählte Slots bleiben immer sichtbar.
+  const hasMoreSoftCap = displaySlots.length > showAllCap
+  const cappedSlots = hasMoreSoftCap
+    ? [
+        ...displaySlots.slice(0, showAllCap),
+        ...displaySlots.slice(showAllCap).filter((s) =>
+          isInstanceMode ? selectedInstances.some((i) => i.slug === s.slug) : selectedSlugs.includes(s.slug)
+        ),
+      ]
     : displaySlots
-  const hasMoreSoftCap = applySoftCap && displaySlots.length > showAllCap
 
   const chipsRef = useRef(null)
   const hasBonusLookup = useMemo(() => {
@@ -398,8 +403,8 @@ export function SlotSelectMulti({
           color: 'var(--text)',
           border: `1px solid ${selected ? 'var(--accent)' : 'var(--border-subtle)'}`,
           background: selected
-            ? 'linear-gradient(180deg, rgba(var(--accent-rgb), 0.1) 0%, rgba(var(--accent-rgb), 0.03) 48%, rgba(8,8,12,0.94) 100%)'
-            : 'linear-gradient(180deg, rgba(var(--accent-rgb), 0.05) 0%, rgba(var(--accent-rgb), 0.015) 42%, rgba(8,8,12,0.94) 100%)',
+            ? 'linear-gradient(180deg, rgba(var(--accent-rgb), 0.1) 0%, rgba(var(--accent-rgb), 0.03) 48%, var(--slot-fade, rgba(8,8,12,0.94)) 100%)'
+            : 'linear-gradient(180deg, rgba(var(--accent-rgb), 0.05) 0%, rgba(var(--accent-rgb), 0.015) 42%, var(--slot-fade, rgba(8,8,12,0.94)) 100%)',
           minHeight: '4.5rem',
           transition: 'all 0.2s',
           position: 'relative',
@@ -657,7 +662,7 @@ export function SlotSelectMulti({
               top: 0,
               zIndex: 10,
               padding: '0.5rem 0',
-              background: 'linear-gradient(180deg, rgba(var(--accent-rgb), 0.06) 0%, rgba(var(--accent-rgb), 0.015) 42%, rgba(8,8,12,0.92) 100%)',
+              background: 'linear-gradient(180deg, rgba(var(--accent-rgb), 0.06) 0%, rgba(var(--accent-rgb), 0.015) 42%, var(--slot-fade, rgba(8,8,12,0.92)) 100%)',
               marginBottom: '0.75rem',
               borderBottom: '1px solid var(--border-subtle)',
             }}

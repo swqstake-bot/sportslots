@@ -1,7 +1,8 @@
-﻿/**
+/**
  * Profil-Runner: JSON-Profil parsen und Session gegen Stake-API ausführen.
  */
 
+import { hasStakeRate, missingRateMessage } from '../../../../../utils/stakeRate'
 import { rotateSeedPair, fetchPacksProgress } from '../../../api/stakeOriginalsBets'
 import {
   PACKS_TOTAL_CARDS,
@@ -57,6 +58,7 @@ const CODE_MODE_RATE_LIMIT_DECAY_AFTER_CLEAN_BETS = 80
 /** First 429 waits 15s; each consecutive 429 adds another 15s (15, 30, 45…). */
 const CODE_MODE_RATE_LIMIT_COOLDOWN_STEP_MS = 15_000
 const CODE_MODE_RATE_LIMIT_COOLDOWN_CAP_MS = 120_000
+import { getT } from '../../../../../i18n/useT'
 import { createBetProgression, readProgressionParams } from '../engine/betProgression'
 import {
   resolveOriginalsRoundUsd,
@@ -121,8 +123,7 @@ export interface ProfileRunnerCallbacks {
   onConditionStop?: () => void
   onResetStats?: () => void
   onResetSeed?: () => void
-  onVaultDeposit?: (amount: number, currency: string) => void
-  onTurboChange?: (enabled: boolean) => void
+  onVaultDeposit?: (amountUsd: number) => void
 }
 
 /**
@@ -368,6 +369,12 @@ export async function runProfile(
   usdRates?: Record<string, number>,
   accessToken?: string
 ): Promise<void> {
+  if (!hasStakeRate(currency || 'usdc', usdRates)) {
+    const message = missingRateMessage(currency)
+    callbacks.onLog?.(message)
+    callbacks.onBetPlaced?.({ error: message })
+    return
+  }
   const houseBetBridge = createScriptHouseBetIdBridge(accessToken, callbacks.onBetShareId)
   try {
   const cur = (currency || 'usdc').toLowerCase()
@@ -403,6 +410,9 @@ export async function runProfile(
   const toBetListIndex = (localRoll: number) => localRoll + betIndexOffset
   let currentStreak = 0
   let lastWin = false
+  /** Wie lastWin, aber ohne das Zurücksetzen nach einer Auszahlung der Gewinnkette; null = noch kein Einsatz. */
+  let lastBetWon: boolean | null = null
+  let lastDiceResult: number | undefined
   let b2bChainWins = 0
   /** Produkt der Rund-Multiplikatoren in der aktuellen B2B-Kette (3.5×3.5=12.25). */
   let b2bChainMultiProduct = 1
@@ -485,7 +495,7 @@ export async function runProfile(
     cleanBetsSinceRateLimit = 0
     if (adaptiveExtraDelayMs !== prev) {
       callbacks.onLog?.(
-        `Rate limit — pacing +${rateLimitBumpMs}ms (delay now ${getRequestDelayMs()}ms)`
+        getT()(`Stake bremst, Abstand jetzt ${getRequestDelayMs()} ms.`, `Stake limits requests, interval is now ${getRequestDelayMs()} ms.`)
       )
     }
   }
@@ -498,8 +508,8 @@ export async function runProfile(
     adaptiveExtraDelayMs = Math.max(0, adaptiveExtraDelayMs - rateLimitBumpMs)
     callbacks.onLog?.(
       adaptiveExtraDelayMs > 0
-        ? `Rate limit ease — delay now ${getRequestDelayMs()}ms`
-        : 'Rate limit ease — back to base delay'
+        ? getT()(`Stake bremst nicht mehr, Abstand jetzt ${getRequestDelayMs()} ms.`, `Stake no longer limits, interval is now ${getRequestDelayMs()} ms.`)
+        : getT()('Wieder im normalen Tempo.', 'Back to normal speed.')
     )
   }
   const comboEngine: ComboEngineState | null = workbenchEnabled ? createComboEngine(workbenchOptions) : null
@@ -514,7 +524,19 @@ export async function runProfile(
   let lossesSinceSwitch = 0
   let winsSinceSeedChange = 0
   let lossesSinceSeedChange = 0
-  let vaultDeposited = false
+  /** Gewinn, der in diesem Lauf schon im Tresor liegt (USD). */
+  let vaultedUsd = 0
+  const moveToVault = async (usd: number) => {
+    // Auch ein abgelehnter Versuch zählt, sonst folgt er nach jedem Einsatz erneut.
+    vaultedUsd += usd
+    try {
+      await createVaultDeposit(cur, toAmount(usd))
+      callbacks.onVaultDeposit?.(usd)
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      callbacks.onLog?.(getT()(`Tresor: Einzahlung abgelehnt (${reason})`, `Vault: deposit rejected (${reason})`))
+    }
+  }
 
   const preRolls = mode === 'wager' ? Math.max(0, optFrom(options, 'preRolls', 0)) : 0
   const preRollsBetSizeUsd = (() => {
@@ -531,6 +553,7 @@ export async function runProfile(
 
   const stopOnProfit = optFrom(options, 'stopOnProfit', 0)
   const stopOnLoss = optFrom(options, 'stopOnLoss', 0)
+  const stopOnDrawdown = workbenchEnabled ? Number(workbenchOptions.stopOnDrawdown) || 0 : 0
   const stopOnTotalWagered = optFrom(options, 'stopOnTotalWagered', 0)
   const stopOnWinStreak = optBoolFrom(options, 'isStopOnWinStreak', false) ? optFrom(options, 'stopOnWinStreak', 0) : 0
   const stopOnLossStreak = optBoolFrom(options, 'isStopOnLossStreak', false) ? optFrom(options, 'stopOnLossStreak', 0) : 0
@@ -550,7 +573,7 @@ export async function runProfile(
     effectiveBaseUsd = huntPacksStake
     workbenchOptions = { ...workbenchOptions, numberOfBets: 0, initialBetSize: huntPacksStake, betSize: huntPacksStake }
     callbacks.onLog?.(
-      `Hunt packs cards — stake ${huntPacksStake} ${cur.toUpperCase()} until ${PACKS_TOTAL_CARDS} cards (or Stop)`
+      getT()(`Sammelt Karten mit ${huntPacksStake} ${cur.toUpperCase()}, bis alle ${PACKS_TOTAL_CARDS} da sind.`, `Collecting cards at ${huntPacksStake} ${cur.toUpperCase()} until all ${PACKS_TOTAL_CARDS} are found.`)
     )
     try {
       const prog = await fetchPacksProgress()
@@ -560,16 +583,16 @@ export async function runProfile(
       const rem = packsRemaining(prog.collected)
       callbacks.onLog?.(
         rem > 0
-          ? `Packs: ${prog.collected}/${PACKS_TOTAL_CARDS} — ${rem} remaining`
-          : `Packs: collection already complete (${prog.collected}/${PACKS_TOTAL_CARDS})`
+          ? getT()(`Karten: ${prog.collected} von ${PACKS_TOTAL_CARDS}, ${rem} fehlen.`, `Cards: ${prog.collected} of ${PACKS_TOTAL_CARDS}, ${rem} missing.`)
+          : getT()(`Die Sammlung ist schon vollständig.`, `The collection is already complete.`)
       )
       if (isPacksCollectionComplete(prog.collected)) {
-        callbacks.onLog?.('Stop: packs collection complete')
+        callbacks.onLog?.(getT()('Gestoppt, alle Karten sind da.', 'Stopped, all cards are collected.'))
         return
       }
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e)
-      callbacks.onLog?.(`Packs progress fetch failed: ${msg.slice(0, 120)}`)
+      callbacks.onLog?.(getT()(`Stand der Sammlung nicht abrufbar: ${msg.slice(0, 120)}`, `Collection progress unavailable: ${msg.slice(0, 120)}`))
     }
   }
 
@@ -607,7 +630,7 @@ export async function runProfile(
     b2bChainBaseUsd = 0
     b2bChainWins = 0
     b2bChainStartProfitUsd = profitUsd
-    callbacks.onLog?.(`→ Rotation: ${stage.game.toUpperCase()} (${rotationBetsLeft} Bets)`)
+    callbacks.onLog?.(getT()(`Weiter mit ${stage.game}, ${rotationBetsLeft} Einsätze.`, `Next: ${stage.game}, ${rotationBetsLeft} bets.`))
   }
   if (rotationStages.length > 0) applyRotationStage(0)
 
@@ -686,11 +709,11 @@ export async function runProfile(
               )
             : Math.min(30000, ORIGINALS_SCRIPT_RETRY_DELAY_MS + TURBO_RATE_LIMIT_INTERVAL_BUMP_MS * 4)
           : ORIGINALS_SCRIPT_RETRY_DELAY_MS
-        callbacks.onLog?.(`Fehler — retry in ${Math.round(retryDelay / 1000)}s: ${msg.slice(0, 120)}`)
+        callbacks.onLog?.(getT()(`Fehler, neuer Versuch in ${Math.round(retryDelay / 1000)} s: ${msg.slice(0, 120)}`, `Error, trying again in ${Math.round(retryDelay / 1000)} s: ${msg.slice(0, 120)}`))
         await sleep(retryDelay)
         return null
       }
-      callbacks.onLog?.('Fehler: ' + msg)
+      callbacks.onLog?.(getT()('Fehler: ', 'Error: ') + msg)
       callbacks.onBetPlaced?.({ error: msg })
       return { cancelled: true, payout: 0, payoutUsd: 0, wageredUsdThisRound: 0, placedAmountMajor: amountToPlace, multi: 0, win: false, betApi: null }
     }
@@ -750,7 +773,7 @@ export async function runProfile(
       hiloSuit = round.hiloSuit
     }
     if (isPreRoll) {
-      callbacks.onLog?.(`Pre-roll: ${win ? 'win' : 'loss'} $${wageredUsdThisRound.toFixed(4)}`)
+      callbacks.onLog?.(getT()(`Vorlauf: ${win ? 'gewonnen' : 'verloren'}, Einsatz ${wageredUsdThisRound.toFixed(4)} $`, `Warm-up: ${win ? 'won' : 'lost'}, stake $${wageredUsdThisRound.toFixed(4)}`))
     }
     return {
       cancelled: false,
@@ -782,12 +805,12 @@ export async function runProfile(
   if (isCodeModePacing) {
     const paceMs = getRequestDelayMs()
     callbacks.onLog?.(
-      `Code Mode pace ${paceMs}ms start-to-start (~${(1000 / Math.max(1, paceMs)).toFixed(1)}/s) — 429 slows further`
+      getT()(`Abstand ${paceMs} ms, etwa ${(1000 / Math.max(1, paceMs)).toFixed(1)} Einsätze pro Sekunde.`, `Interval ${paceMs} ms, about ${(1000 / Math.max(1, paceMs)).toFixed(1)} bets per second.`)
     )
   }
 
   if (preRolls > 0 && !kenoHeatmapCycleRuntime) {
-    callbacks.onLog?.(`Running ${preRolls} pre-roll warmup bet(s) at $${preRollsBetSizeUsd.toFixed(4)}`)
+    callbacks.onLog?.(getT()(`Vorlauf mit ${preRolls} Einsätzen zu ${preRollsBetSizeUsd.toFixed(4)} $.`, `Warm-up with ${preRolls} bets at $${preRollsBetSizeUsd.toFixed(4)}.`))
     for (let pr = 0; pr < preRolls && !signal.cancelled; pr++) {
       const preSize = capBetUsd(minBetSizeUsd > 0 ? Math.max(minBetSizeUsd, preRollsBetSizeUsd) : preRollsBetSizeUsd)
       const preStartedAt = Date.now()
@@ -891,7 +914,9 @@ export async function runProfile(
     if (workbenchEnabled && (workbenchOptions.conditionBlocks?.length ?? 0) > 0) {
       const condResult = applyConditionBlocks(workbenchOptions, {
         lastMulti: lastMultiForStop,
-        lastWin,
+        lastWin: lastBetWon,
+        lastRollResult: lastDiceResult,
+        vaultedUsd,
         rollNumber: rollNumber - 1,
         profitUsd,
         peakProfitUsd,
@@ -909,15 +934,8 @@ export async function runProfile(
       if (cActions.stop) { callbacks.onConditionStop?.(); signal.cancelled = true; break }
       if (cActions.resetStats) callbacks.onResetStats?.()
       if (cActions.resetSeed) { try { await rotateSeed() } catch { /* ignore */ }; callbacks.onResetSeed?.() }
-      if (cActions.turboChange) callbacks.onTurboChange?.(cActions.turboChange === 'enable')
       if (cActions.depositToVault && cActions.depositToVault.amount > 0) {
-        try {
-          await createVaultDeposit(cur, cActions.depositToVault.amount)
-          callbacks.onVaultDeposit?.(cActions.depositToVault.amount, cur)
-          callbacks.onLog?.(`Vault deposit: ${cActions.depositToVault.amount.toFixed(4)} ${cur.toUpperCase()}`)
-        } catch (e) {
-          callbacks.onLog?.(`Vault deposit failed: ${e instanceof Error ? e.message : String(e)}`)
-        }
+        await moveToVault(cActions.depositToVault.amount)
       }
       if (cActions.setBetSize != null) betSizeUsd = Math.max(0, cActions.setBetSize)
       if (cActions.addBetSize != null) betSizeUsd = Math.max(0, betSizeUsd + cActions.addBetSize)
@@ -1009,7 +1027,7 @@ export async function runProfile(
         options._workbenchOptions = workbenchOptions
       }
       if (stopSession) {
-        callbacks.onLog?.('Combo complete — stop on combo hit')
+        callbacks.onLog?.(getT()('Kombi getroffen, gestoppt.', 'Combo hit, stopped.'))
         break
       }
     }
@@ -1050,7 +1068,7 @@ export async function runProfile(
     let tookB2bProfit = false
     if (win) {
       wins++
-      currentStreak = lastWin ? currentStreak + 1 : 1
+      currentStreak = Math.max(0, currentStreak) + 1
 
       if (isB2bMode) {
         b2bChainWins = lastWin ? b2bChainWins + 1 : 1
@@ -1117,7 +1135,7 @@ export async function runProfile(
 
     } else {
       losses++
-      currentStreak = lastWin ? 0 : currentStreak - 1
+      currentStreak = Math.min(0, currentStreak) - 1
       b2bChainWins = 0
       b2bChainBaseUsd = 0
       b2bChainMultiProduct = 1
@@ -1133,6 +1151,8 @@ export async function runProfile(
     }
 
     lastWin = tookB2bProfit ? false : win
+    lastBetWon = win
+    lastDiceResult = diceResult
 
     const seedResetOnLossStreak = mode === 'wager' ? optFrom(currentOpts, 'seedResetOnLossStreak', 0) : 0
     const resetSeedOnLoss = mode === 'wager' ? optBoolFrom(currentOpts, 'resetSeedOnLoss', false) : false
@@ -1214,7 +1234,7 @@ export async function runProfile(
         rollsSinceSwitch = 0
         winsSinceSwitch = 0
         lossesSinceSwitch = 0
-        callbacks.onLog?.(`Switched to roll ${!over ? 'over' : 'under'}`)
+        callbacks.onLog?.(getT()(`Setzt jetzt auf ${!over ? 'über' : 'unter'}.`, `Now betting ${!over ? 'over' : 'under'}.`))
       }
     }
 
@@ -1228,7 +1248,7 @@ export async function runProfile(
             try {
               await rotateSeed()
               winsSinceSeedChange = 0
-              callbacks.onLog?.('Seed rotated after wins')
+              callbacks.onLog?.(getT()('Seed nach Gewinnen gewechselt.', 'Seed changed after wins.'))
             } catch {
               /* ignore */
             }
@@ -1239,7 +1259,7 @@ export async function runProfile(
           if (n > 0 && currentStreak >= n) {
             try {
               await rotateSeed()
-              callbacks.onLog?.('Seed rotated after win streak')
+              callbacks.onLog?.(getT()('Seed nach Gewinnserie gewechselt.', 'Seed changed after a win streak.'))
             } catch {
               /* ignore */
             }
@@ -1250,7 +1270,7 @@ export async function runProfile(
           if (n > 0 && multi >= n) {
             try {
               await rotateSeed()
-              callbacks.onLog?.(`Seed rotated on multiplier ≥ ${n}×`)
+              callbacks.onLog?.(getT()(`Seed nach ${n}× gewechselt.`, `Seed changed after ${n}×.`))
             } catch {
               /* ignore */
             }
@@ -1265,7 +1285,7 @@ export async function runProfile(
             try {
               await rotateSeed()
               lossesSinceSeedChange = 0
-              callbacks.onLog?.('Seed rotated after losses')
+              callbacks.onLog?.(getT()('Seed nach Verlusten gewechselt.', 'Seed changed after losses.'))
             } catch {
               /* ignore */
             }
@@ -1276,7 +1296,7 @@ export async function runProfile(
           if (n > 0 && -currentStreak >= n) {
             try {
               await rotateSeed()
-              callbacks.onLog?.('Seed rotated after loss streak')
+              callbacks.onLog?.(getT()('Seed nach Verlustserie gewechselt.', 'Seed changed after a loss streak.'))
             } catch {
               /* ignore */
             }
@@ -1285,14 +1305,9 @@ export async function runProfile(
       }
     }
 
-    if (mode === 'wager' && optBoolFrom(options, 'isVaultAllProfits', false) && !vaultDeposited) {
-      const threshold = optFrom(options, 'vaultProfitsThreshold', 0)
-      if (threshold > 0 && profitUsd >= threshold) {
-        vaultDeposited = true
-        callbacks.onLog?.(
-          `Vault threshold reached: profit $${profitUsd.toFixed(4)} ≥ $${threshold} (vault deposit API not available — logged only)`
-        )
-      }
+    if (optBoolFrom(options, 'isVaultAllProfits', false)) {
+      const open = profitUsd - vaultedUsd
+      if (open > 0 && open >= Math.max(0.01, optFrom(options, 'vaultProfitsThreshold', 0))) await moveToVault(open)
     }
 
     // Recovery: Wechsel zu 2. Spiel bei Verlust/Streak, zurück wenn profit >= 0
@@ -1309,15 +1324,16 @@ export async function runProfile(
         currentGame = (recoveryOptions!.game as string) || 'limbo'
         betSizeUsd = initialBetSizeRec
         strategyProgression.reset()
+        const lossStreak = -currentStreak
         lastWin = false
         currentStreak = 0
         const why =
           recoveryTrigger === 'lossStreak'
-            ? `${-currentStreak} Loss-Streak`
+            ? `${lossStreak} Loss-Streak`
             : recoveryTrigger === 'profitAbove'
               ? `Profit ≥ ${recoveryTriggerValue}`
               : `Profit ≤ ${recoveryTriggerValue}`
-        callbacks.onLog?.(`→ Recovery (${currentGame}) – nach ${why}`)
+        callbacks.onLog?.(getT()(`Weicht auf ${currentGame} aus, ${why}.`, `Switching to ${currentGame}, ${why}.`))
       }
     }
     if (hasRecovery && mode === 'recovery') {
@@ -1337,7 +1353,7 @@ export async function runProfile(
         effectiveBaseUsd = initialBetSizeWager
         lastWin = false
         currentStreak = 0
-        callbacks.onLog?.(`→ Wager (${currentGame}) – Recovery abgeschlossen`)
+        callbacks.onLog?.(getT()(`Zurück zu ${currentGame}.`, `Back to ${currentGame}.`))
       }
     }
 
@@ -1358,7 +1374,7 @@ export async function runProfile(
     const betShareId = houseBetBridge.getShareId(toBetListIndex(rollNumber))
     lastBetIdStr = betShareId ?? betIid ?? ''
     if (workbenchEnabled && workbenchOptions.sendBetIdToChallengesRoom && betShareId) {
-      callbacks.onLog?.(`[Challenges] Bet ID: ${betShareId}`)
+      callbacks.onLog?.(getT()(`Wett-ID: ${betShareId}`, `Bet ID: ${betShareId}`))
     }
     callbacks.onBetPlaced?.({
       iid: betIid,
@@ -1415,29 +1431,34 @@ export async function runProfile(
       if (!reason) return false
       if ((workbenchOptions.stopOnNextWin || signal.stopOnNextWin) && !win) {
         stopOnNextWinPending = true
-        callbacks.onLog?.(`Armed: ${reason} — waiting for next win`)
+        callbacks.onLog?.(getT()(`${reason}, stoppt beim nächsten Gewinn.`, `${reason}, stops on the next win.`))
         return false
       }
-      callbacks.onLog?.(`Stop: ${reason}`)
+      callbacks.onLog?.(getT()(`Gestoppt: ${reason}`, `Stopped: ${reason}`))
       return true
     }
 
     if (stopOnProfit > 0 && profitUsd >= stopOnProfit) {
-      if (deferStopForNextWin(`Profit $${profitUsd.toFixed(4)}`)) break
+      if (deferStopForNextWin(getT()(`${profitUsd.toFixed(4)} $ Gewinn`, `profit of $${profitUsd.toFixed(4)}`))) break
     } else if (stopOnLoss > 0 && profitUsd <= -stopOnLoss) {
-      if (deferStopForNextWin(`Loss $${Math.abs(profitUsd).toFixed(4)}`)) break
+      // Die Verlustgrenze gilt sofort, auch wenn auf den nächsten Gewinn gewartet wird.
+      callbacks.onLog?.(getT()(`Gestoppt: ${Math.abs(profitUsd).toFixed(4)} $ Verlust`, `Stopped: loss of $${Math.abs(profitUsd).toFixed(4)}`))
+      break
+    } else if (stopOnDrawdown > 0 && peakProfitUsd - profitUsd >= stopOnDrawdown) {
+      callbacks.onLog?.(getT()(`Gestoppt: ${(peakProfitUsd - profitUsd).toFixed(4)} $ unter dem Höchststand`, `Stopped: $${(peakProfitUsd - profitUsd).toFixed(4)} below the peak`))
+      break
     } else if (stopOnTotalWagered > 0 && totalWageredUsd >= stopOnTotalWagered) {
-      if (deferStopForNextWin(`Wagered $${totalWageredUsd.toFixed(2)}`)) break
+      if (deferStopForNextWin(getT()(`${totalWageredUsd.toFixed(2)} $ Umsatz`, `$${totalWageredUsd.toFixed(2)} wagered`))) break
     } else if (stopOnWinStreak > 0 && currentStreak >= stopOnWinStreak) {
-      if (deferStopForNextWin(`Win streak ${currentStreak}`)) break
+      if (deferStopForNextWin(getT()(`${currentStreak} Gewinne in Folge`, `${currentStreak} wins in a row`))) break
     } else if (stopOnLossStreak > 0 && -currentStreak >= stopOnLossStreak) {
-      if (deferStopForNextWin(`Loss streak ${-currentStreak}`)) break
+      if (deferStopForNextWin(getT()(`${-currentStreak} Verluste in Folge`, `${-currentStreak} losses in a row`))) break
     } else if (
       stopOnB2bStreak > 0 &&
       isB2bOnWin(currentOpts, workbenchEnabled ? workbenchOptions : undefined) &&
       b2bChainWins >= stopOnB2bStreak
     ) {
-      if (deferStopForNextWin(`B2B streak ${b2bChainWins}`)) break
+      if (deferStopForNextWin(getT()(`Kette mit ${b2bChainWins} Gewinnen`, `chain of ${b2bChainWins} wins`))) break
     } else if (workbenchEnabled) {
       if (huntPacksCards) {
         const collected = packsCollectedFromBetApi(betApi)
@@ -1462,7 +1483,7 @@ export async function runProfile(
             lastPacksProgressLogAt = now
           }
           if (isPacksCollectionComplete(collected)) {
-            callbacks.onLog?.('Stop: packs collection complete')
+            callbacks.onLog?.(getT()('Gestoppt, alle Karten sind da.', 'Stopped, all cards are collected.'))
             break
           }
         }
@@ -1475,6 +1496,7 @@ export async function runProfile(
         lastBetId: lastBetIdStr,
         lastWin: win,
         rollNumber,
+        diceResult,
         b2bProduct: isB2bOnWin(currentOpts, workbenchOptions) ? b2bChainMultiProduct : (b2bRuntime?.runningProduct ?? 0),
         b2bStreak: isB2bOnWin(currentOpts, workbenchOptions) ? b2bChainWins : 0,
       })
@@ -1482,7 +1504,7 @@ export async function runProfile(
     }
 
     if ((stopOnNextWinPending || signal.stopOnNextWin) && win) {
-      callbacks.onLog?.('Stop: next win')
+      callbacks.onLog?.(getT()('Gestoppt beim Gewinn.', 'Stopped on the win.'))
       break
     }
 

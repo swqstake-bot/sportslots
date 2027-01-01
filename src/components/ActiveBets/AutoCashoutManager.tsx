@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react';
+import { getT } from '../../i18n/useT';
 import { StakeApi } from '../../api/client';
 import { Queries } from '../../api/queries';
 import { useUserStore, type SportBet } from '../../store/userStore';
 import { useUiStore } from '../../store/uiStore';
 import { useAutoCashoutStore } from '../../store/autoCashoutStore';
 import { useSportsFxRates } from '../../hooks/useSportsFxRates';
+import { isOpenBet } from './betText';
 import { processSingleBet, BATCH_DELAY_MS, PARALLEL_BATCH_SIZE } from '../../hooks/useCashoutOffers';
 import { fetchAllActiveSportBets } from '../../services/activeSportBets';
 import { getOpenLegsCount, isCashoutDisabledByCustomPrices } from '../../services/cashoutService';
@@ -20,11 +22,6 @@ import {
 
 /** Fired after the background auto-cashout cashed a bet out (detail: { betId }). */
 export const AUTO_CASHOUT_EVENT = 'auto-cashout-executed';
-
-function isOpenBet(bet: SportBet): boolean {
-  const status = String(bet.status || '').toLowerCase();
-  return bet.active || status === 'active' || status === 'confirmed' || status === 'pending' || status === 'open';
-}
 
 function betView(bet: SportBet, rates: Record<string, number>): CashoutBetView {
   const cur = String(bet.currency || '').toLowerCase();
@@ -88,11 +85,13 @@ export function AutoCashoutManager() {
             if (bet.cashoutDisabled || multiplier <= 0) continue;
             const view = betView(bet, ratesRef.current);
             const current = useAutoCashoutStore.getState();
+            if (cancelled || !current.enabled) break;
             const offer = view.stake * multiplier;
             if (!shouldAutoCashout({ ...view, cashoutValue: offer }, current)) continue;
             if (Number(current.minFairPct) > 0) {
               const fair = await computeBetFairValue(bet, offer).catch(() => null);
               if (!meetsFairFilter(fair?.pctOfFair ?? null, current)) continue;
+              if (cancelled || !useAutoCashoutStore.getState().enabled) break;
             }
             try {
               const result = await StakeApi.mutate(Queries.CashoutSportBet, { betId: bet.id, multiplier });
@@ -101,7 +100,7 @@ export function AutoCashoutManager() {
                 const store = useUserStore.getState();
                 store.setActiveBets(store.activeBets.filter((b) => b.id !== bet.id));
                 window.dispatchEvent(new CustomEvent(AUTO_CASHOUT_EVENT, { detail: { betId: bet.id } }));
-                useUiStore.getState().showToast(`Auto cashout executed (${describeRule(current)})`, 'success');
+                useUiStore.getState().showToast(getT()(`Automatisch ausgezahlt (${describeRule(current)})`, `Cashed out automatically (${describeRule(current)})`), 'success');
               }
             } catch (err) {
               console.error(`Auto cashout failed for ${bet.id}`, err);

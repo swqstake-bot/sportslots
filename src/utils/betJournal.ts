@@ -164,18 +164,6 @@ export function summarize(entries: BetJournalEntry[]): JournalSummary {
 
 export type JournalGroupBy = 'strategy' | 'profile' | 'sport' | 'legs' | 'odds' | 'shield' | 'live' | 'source' | 'weekday';
 
-export const GROUP_LABELS: Record<JournalGroupBy, string> = {
-  strategy: 'Strategy',
-  profile: 'Profile',
-  sport: 'Sport',
-  legs: 'Legs',
-  odds: 'Total odds',
-  shield: 'Stake Shield',
-  live: 'Live / upcoming',
-  source: 'Source',
-  weekday: 'Weekday',
-};
-
 const ODDS_BANDS: Array<[number, string]> = [
   [2, 'under 2'],
   [5, '2 – 5'],

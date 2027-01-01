@@ -323,12 +323,3 @@ export async function fetchWeeklyWrappedBoard({
   writePersistedCache(payload)
   return payload
 }
-
-export function clearWeeklyWrappedCache() {
-  memoryCache = null
-  try {
-    localStorage.removeItem(CACHE_KEY)
-  } catch {
-    // ignore
-  }
-}

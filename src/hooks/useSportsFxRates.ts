@@ -1,86 +1,58 @@
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
-import { StakeApi } from '../api/client';
-import { Queries } from '../api/queries';
+import { useEffect, useSyncExternalStore } from 'react';
+import { fetchCurrencyRates } from '../components/Casino/api/stakeChallenges';
+import { hasMarketRates } from '../components/Casino/utils/currencyRates';
 
 export type UsdRatesMap = Record<string, number>;
 
-let cachedRates: UsdRatesMap | null = null;
-let fetchPromise: Promise<UsdRatesMap> | null = null;
+const REFRESH_MS = 10 * 60 * 1000;
+const RETRY_MS = 60 * 1000;
+
+/** Fester Startwert: ein neues Objekt je Abfrage würde React endlos neu zeichnen. */
+let rates: UsdRatesMap = Object.freeze({}) as UsdRatesMap;
+let timer: ReturnType<typeof setTimeout> | null = null;
+let pending: Promise<UsdRatesMap> | null = null;
 const listeners = new Set<() => void>();
-/** Stable empty snapshot — `?? {}` in getSnapshot would create a new object every read → React #185 loop. */
-const EMPTY_RATES: UsdRatesMap = Object.freeze({});
 
-function notifyListeners() {
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function parseCurrencyConfiguration(
-  res: { data?: { info?: { currencies?: Array<{ name?: string; usd?: number }> } } } | null | undefined
-): UsdRatesMap {
-  const list = res?.data?.info?.currencies ?? [];
-  const map: UsdRatesMap = {};
-  for (const c of list) {
-    const name = String(c?.name ?? '').toLowerCase();
-    const usd = Number(c?.usd ?? 0);
-    if (name && Number.isFinite(usd) && usd > 0) map[name] = usd;
-  }
-  return map;
-}
-
-export async function loadSportsFxRates(force = false): Promise<UsdRatesMap> {
-  if (!force && cachedRates) return cachedRates;
-  if (fetchPromise) return fetchPromise;
-
-  fetchPromise = (async () => {
+/** Dieselben Kurse wie im Casino. Ohne Verbindung bleiben die letzten bekannten stehen. */
+export function loadSportsFxRates(): Promise<UsdRatesMap> {
+  pending ??= (async () => {
+    let fresh: UsdRatesMap | null = null;
     try {
-      const res = await StakeApi.query<{ info?: { currencies?: Array<{ name?: string; usd?: number }> } }>(
-        Queries.CurrencyConfiguration,
-        {}
-      );
-      cachedRates = parseCurrencyConfiguration(res);
+      fresh = (await fetchCurrencyRates('')) as UsdRatesMap;
     } catch {
-      cachedRates = {};
+      /* unten wird es erneut versucht */
     }
-    notifyListeners();
-    return cachedRates;
+    const good = hasMarketRates(fresh);
+    if (fresh && (good || !hasMarketRates(rates))) {
+      rates = fresh;
+      listeners.forEach((listener) => listener());
+    }
+    if (timer) clearTimeout(timer);
+    timer = listeners.size ? setTimeout(() => void loadSportsFxRates(), good ? REFRESH_MS : RETRY_MS) : null;
+    return rates;
   })().finally(() => {
-    fetchPromise = null;
+    pending = null;
   });
-
-  return fetchPromise;
+  return pending;
 }
 
-export function invalidateSportsFxRates() {
-  cachedRates = null;
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
 }
+
+const current = () => rates;
 
 export function useSportsFxRates() {
-  const subscribe = useCallback((onStoreChange: () => void) => {
-    listeners.add(onStoreChange);
-    return () => {
-      listeners.delete(onStoreChange);
-    };
-  }, []);
-
-  const getSnapshot = useCallback(() => cachedRates ?? EMPTY_RATES, []);
-  const getServerSnapshot = useCallback(() => EMPTY_RATES, []);
-
+  const usdRates = useSyncExternalStore(subscribe, current, current);
   useEffect(() => {
-    void loadSportsFxRates();
+    if (!timer) void loadSportsFxRates();
   }, []);
-
-  const usdRates = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
-
-  const refreshRates = useCallback(async () => {
-    cachedRates = null;
-    return loadSportsFxRates(true);
-  }, []);
-
-  return {
-    usdRates,
-    refreshRates,
-    isLoaded: cachedRates !== null,
-  };
+  return { usdRates, refreshRates: loadSportsFxRates };
 }

@@ -49,7 +49,7 @@ export const useProfilesStore = create<ProfilesState>()(
           ...data,
         };
         set((state) => ({
-          profiles: [...state.profiles, profile],
+          profiles: [...state.profiles.filter((p) => p.name !== name || !!p.autoBet !== !!data.autoBet || !!p.copyBet !== !!data.copyBet || !!p.casino !== !!data.casino), profile],
         }));
       },
 
@@ -78,7 +78,7 @@ export const useProfilesStore = create<ProfilesState>()(
             return { success: false, imported: 0, error: 'No valid profiles found' };
           }
           set((state) => ({
-            profiles: [...state.profiles, ...imported],
+            profiles: [...state.profiles.filter((p) => !imported.some((entry: BotProfile) => entry.id === p.id)), ...imported],
           }));
           return { success: true, imported: imported.length };
         } catch (err) {

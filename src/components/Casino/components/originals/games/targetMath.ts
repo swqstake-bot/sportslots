@@ -15,23 +15,10 @@ export function multiplierToRollUnder(targetMultiplier: number): number {
   return 99 / mult
 }
 
-export function rollUnderToMultiplier(rollUnder: number): number {
-  const ru = Number(rollUnder)
-  if (!Number.isFinite(ru) || ru <= 0) return 2
-  return clampMultiplier(99 / ru)
-}
-
 /** Win chance % for both roll over and roll under (Stake: always 99 / payout×). */
 export function diceWinChance(targetMultiplier: number): number {
   const mult = clampMultiplier(targetMultiplier)
   return Math.max(DICE_MIN_WIN_CHANCE, Math.min(DICE_MAX_WIN_CHANCE, 99 / mult))
-}
-
-/** API diceRoll target (0.01–99.99). */
-export function diceRollThreshold(targetMultiplier: number, rollOver: boolean): number {
-  const ru = multiplierToRollUnder(targetMultiplier)
-  const raw = rollOver ? 100 - ru : ru
-  return Math.min(99.99, Math.max(0.01, Math.round(raw * 100) / 100))
 }
 
 /** Clamp to Stake Dice multiplier range (default max 9900×). */
@@ -51,12 +38,4 @@ export function clampLimboMultiplier(n: number): number {
 export function multiplierFromWinChance(chancePercent: number): number {
   const c = Math.max(DICE_MIN_WIN_CHANCE, Math.min(DICE_MAX_WIN_CHANCE, Number(chancePercent) || 49.5))
   return clampMultiplier(99 / c)
-}
-
-export function formatDiceMultiplier(multi: number): string {
-  const m = clampMultiplier(multi)
-  if (m >= 1000) return `${m.toLocaleString('en-US', { maximumFractionDigits: 0 })}×`
-  if (m >= 100) return `${m.toFixed(0)}×`
-  if (m >= 10) return `${m.toFixed(1)}×`
-  return `${m.toFixed(2)}×`
 }

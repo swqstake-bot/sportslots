@@ -1,90 +1,63 @@
-import { useAutoBetStore } from '../../store/autoBetStore';
-import { useProfilesStore } from '../../store/profilesStore';
-import type { BetJournalEntry } from '../../utils/betJournal';
-import { settingsCatalog, settingsForAi, type ProposedChange } from '../../utils/aiSettingsPatch';
-import { buildAnalystInput } from '../../utils/journalAiSummary';
-import { AiChangesPreview } from './AiChangesPreview';
-import { AiError, AiKeyHint, AiMeta } from './AiCommon';
-import { useAiRun } from './useAiRun';
+import { useT } from '../../i18n/useT'
+import { useAutoBetStore } from '../../store/autoBetStore'
+import { useProfilesStore } from '../../store/profilesStore'
+import { settingsCatalog, settingsForAi, type ProposedChange } from '../../utils/aiSettingsPatch'
+import type { BetJournalEntry } from '../../utils/betJournal'
+import { buildAnalystInput } from '../../utils/journalAiSummary'
+import { AiChangesPreview } from './AiChangesPreview'
+import { AiBox, AiList } from './AiCommon'
+import { useAiRun } from './useAiRun'
 
 interface AnalystAnswer {
-  headline: string;
-  sections: Array<{ title: string; points: string[] }>;
-  suggestions: Array<{ title: string; detail: string; profile: string; changes: ProposedChange[] }>;
-  dataQuality: string;
+  headline: string
+  sections: Array<{ title: string; points: string[] }>
+  suggestions: Array<{ title: string; detail: string; profile: string; changes: ProposedChange[] }>
+  dataQuality: string
 }
 
-const PROFILE_KEYS = ['strategy', 'sportSlug', 'gameType', 'minOdds', 'maxOdds', 'minLegs', 'maxLegs', 'stakeMode', 'amount', 'onlyToday'] as const;
+const PROFILE_KEYS = ['strategy', 'sportSlug', 'gameType', 'minOdds', 'maxOdds', 'minLegs', 'maxLegs', 'stakeMode', 'amount', 'onlyToday'] as const
 
-/** K1 — AI analyst for the Results tab. Gets the app's aggregates for the current filter, never the raw history. */
+/** Auswertung der Ergebnisse. Die KI bekommt nur die Summen der App, nie die einzelnen Scheine. */
 export function AiAnalystPanel({ entries, periodLabel, sourceLabel }: { entries: BetJournalEntry[]; periodLabel: string; sourceLabel: string }) {
-  const ai = useAiRun<AnalystAnswer>('results-analyst');
-  const lastLoaded = useProfilesStore((s) => s.lastLoaded.autobet);
-  const settled = entries.filter((e) => e.result !== 'pending' && e.result !== 'void').length;
+  const t = useT()
+  const ai = useAiRun<AnalystAnswer>('results-analyst')
+  const lastLoaded = useProfilesStore((s) => s.lastLoaded.autobet)
+  const settled = entries.filter((entry) => entry.result !== 'pending' && entry.result !== 'void').length
 
   const analyse = () => {
-    const profiles = useProfilesStore.getState().profiles.slice(0, 20).map((p) => ({
-      name: p.name,
-      autoBet: p.autoBet ? Object.fromEntries(PROFILE_KEYS.map((k) => [k, p.autoBet?.[k]])) : null,
-      shield: p.autoBet?.stakeShield?.enabled ?? null,
-    }));
+    const store = useProfilesStore.getState()
     void ai.run({
       ...buildAnalystInput(entries, { periodLabel, sourceLabel }),
       currentAutoBetSettings: settingsForAi(useAutoBetStore.getState().settings),
-      currentProfile: useProfilesStore.getState().lastLoaded.autobet || null,
-      savedProfiles: profiles,
+      currentProfile: store.lastLoaded.autobet || null,
+      savedProfiles: store.profiles.slice(0, 20).map(({ name, autoBet }) => ({
+        name,
+        autoBet: autoBet ? Object.fromEntries(PROFILE_KEYS.map((key) => [key, autoBet[key]])) : null,
+        shield: autoBet?.stakeShield?.enabled ?? null,
+      })),
       settingsCatalog: settingsCatalog(),
-    });
-  };
+    })
+  }
 
   return (
-    <section className="ai-panel" aria-label="AI analysis">
-      <div className="ai-panel-head">
-        <div>
-          <h3><span className="ai-badge">AI</span>Analyse these results</h3>
-          <p>
-            {settled} settled slip(s) in this view ({sourceLabel}, {periodLabel}). The AI gets the app's totals, breakdowns and calibration, not your raw history.
-          </p>
-        </div>
-        {ai.hasKey !== false && (
-          <button type="button" className="sports-secondary-btn" disabled={ai.running || settled === 0} onClick={analyse}>
-            {ai.running ? 'Analysing…' : 'Analyse with AI'}
-          </button>
-        )}
-      </div>
-      {ai.hasKey === false && <AiKeyHint />}
-      {settled > 0 && settled < 100 && ai.hasKey !== false && !ai.data && (
-        <p className="ai-muted">Fewer than 100 settled slips: the analysis will be cautious, patterns may still be chance.</p>
-      )}
-      <AiError error={ai.error} />
+    <AiBox ai={ai} title={t('Ergebnisse auswerten lassen', 'Have the results analysed')} info={t('Die KI bekommt die Summen dieser Ansicht, nicht deine einzelnen Scheine.', 'The AI gets the totals of this view, not your individual slips.')}>
+      <button type="button" className="pult-btn" disabled={ai.running || settled === 0} onClick={analyse}>{ai.running ? t('Wird ausgewertet…', 'Analysing…') : t('Auswerten', 'Analyse')}</button>
+      {settled < 100 && !ai.data && <p className="kit-note">{settled === 0 ? t('In dieser Ansicht ist noch kein Schein abgerechnet.', 'No settled slip in this view yet.') : t('Unter 100 abgerechneten Scheinen können Muster reiner Zufall sein.', 'With fewer than 100 settled slips, patterns may be pure chance.')}</p>}
       {ai.data && (
         <>
-          <p className="ai-summary">{ai.data.headline}</p>
-          {ai.data.sections.map((s, i) => (
-            <div className="ai-section" key={i}>
-              <h4>{s.title}</h4>
-              <ul className="ai-list">{s.points.map((p, j) => <li key={j}>{p}</li>)}</ul>
+          <p>{ai.data.headline}</p>
+          {ai.data.sections.map((section, i) => <AiList key={i} title={section.title} items={section.points} />)}
+          {ai.data.suggestions.length > 0 && <h4>{t('Vorschläge', 'Suggestions')}</h4>}
+          {ai.data.suggestions.map((idea, i) => (
+            <div key={i}>
+              <p><strong>{idea.title}{idea.profile && ` (${idea.profile})`}</strong><br />{idea.detail}</p>
+              {idea.profile && idea.profile !== lastLoaded && idea.changes.length > 0 && <p className="kit-note">{t(`Lade zuerst das Profil „${idea.profile}“. Übernommen wird in die aktuellen AutoBet-Einstellungen.`, `Load the profile “${idea.profile}” first. Changes go into the current AutoBet settings.`)}</p>}
+              {idea.changes.length > 0 && <AiChangesPreview changes={idea.changes} />}
             </div>
           ))}
-          {ai.data.suggestions.length > 0 && (
-            <div className="ai-section">
-              <h4>Suggestions</h4>
-              {ai.data.suggestions.map((s, i) => (
-                <div className="ai-suggestion" key={i}>
-                  <strong>{s.title}{s.profile ? ` · profile "${s.profile}"` : ''}</strong>
-                  <span className="ai-muted">{s.detail}</span>
-                  {s.profile && s.profile !== lastLoaded && s.changes.length > 0 && (
-                    <span className="ai-muted">Load profile "{s.profile}" in AutoBet first: Apply changes the current AutoBet settings.</span>
-                  )}
-                  {s.changes.length > 0 && <AiChangesPreview changes={s.changes} />}
-                </div>
-              ))}
-            </div>
-          )}
-          <p className="ai-muted">{ai.data.dataQuality}</p>
+          <p className="kit-note">{ai.data.dataQuality}</p>
         </>
       )}
-      <AiMeta costUsd={ai.costUsd} model={ai.data ? ai.model : null} />
-    </section>
-  );
+    </AiBox>
+  )
 }

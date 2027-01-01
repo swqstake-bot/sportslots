@@ -91,26 +91,6 @@ const HOUSEBETS_SUBSCRIPTION = `
   }
 `
 
-/** Fallback für Share-IDs wenn houseBets verzögert/fehlt (myBetUpdated.id oft schon house:…). */
-const MY_BET_UPDATED_SUBSCRIPTION = `
-  subscription MyBetUpdated {
-    myBetUpdated {
-      id
-      currency
-      amount
-      payout
-      multiplier
-      game {
-        id
-        name
-        slug
-        __typename
-      }
-      __typename
-    }
-  }
-`
-
 const PROCESSED_HOUSEBET_KEYS_MAX = 2000
 
 /** Optional: auf `true` setzen = immer detaillierte houseBets-Logs (sehr laut). */
@@ -186,16 +166,6 @@ function gameNameToSlug(name) {
 }
 
 /**
- * @param {Set<string>} processedKeys
- * @param {string|null|undefined} dedupeKey
- * @returns {boolean} true wenn Event neu (nicht Duplikat)
- */
-function markHouseBetKeyProcessed(processedKeys, dedupeKey) {
-  if (!dedupeKey) return true
-  return markHouseBetKeysProcessed(processedKeys, [dedupeKey])
-}
-
-/**
  * houseBets (iid) und myBetUpdated (numerische id) können dasselbe Event sein —
  * alle bekannten IDs gemeinsam deduplizieren.
  * @param {Set<string>} processedKeys
@@ -231,64 +201,6 @@ function shouldSkipWalletLikeGame(game, doCompactLog) {
     return true
   }
   return false
-}
-
-/**
- * Normalisiert myBetUpdated (flaches Bet-Objekt) → gleiches Callback-Format wie houseBets.
- * @returns {object|null}
- */
-function payloadFromMyBetUpdated(mb) {
-  const rawId = mb?.id != null && String(mb.id).trim() !== '' ? String(mb.id).trim() : null
-  if (!rawId) return null
-
-  const isPrefixedShare = /^(house|casino):/i.test(rawId)
-  const shareIid = isPrefixedShare ? rawId : null
-  const providerBetId = /^\d+$/.test(rawId) ? rawId : null
-  const dedupeKey = shareIid || rawId
-
-  const game = mb?.game
-  const currency = (mb?.currency || '').toLowerCase()
-  const amountRaw = Number(mb?.amount)
-  const amountCanonical = normalizeHouseBetAmount(amountRaw, currency)
-  const hasValidAmount = Number.isFinite(amountCanonical.amountMajor) && amountCanonical.amountMajor > 0
-  const payoutRaw = Number(mb?.payout)
-  const payoutCanonical = normalizeHouseBetAmount(payoutRaw, currency)
-  const payoutMajor = Number.isFinite(payoutCanonical.amountMajor) && payoutCanonical.amountMajor >= 0
-    ? payoutCanonical.amountMajor
-    : 0
-  const directMultiplier = Number(mb?.multiplier)
-  const payoutMultiplier = Number.isFinite(directMultiplier) && directMultiplier > 0
-    ? directMultiplier
-    : (hasValidAmount && Number.isFinite(payoutMajor) ? payoutMajor / amountCanonical.amountMajor : null)
-  const houseId = shareIid ?? providerBetId ?? rawId
-
-  return {
-    dedupeKeys: [shareIid, providerBetId, rawId].filter(Boolean),
-    dedupeKey: shareIid || rawId,
-    payload: {
-      receivedAt: new Date().toISOString(),
-      houseId,
-      betId: providerBetId,
-      iid: shareIid,
-      betType: mb?.__typename || 'Bet',
-      gameName: game?.name || null,
-      id: shareIid ?? rawId,
-      shareIid,
-      houseTopId: null,
-      gameSlug: game?.slug || gameNameToSlug(game?.name) || '',
-      amount: hasValidAmount ? amountCanonical.amountMajor : null,
-      amountMajor: hasValidAmount ? amountCanonical.amountMajor : null,
-      amountMinor: hasValidAmount ? amountCanonical.amountMinor : null,
-      payout: payoutMajor,
-      payoutMajor: Number.isFinite(payoutCanonical.amountMajor) ? payoutCanonical.amountMajor : null,
-      payoutMinor: Number.isFinite(payoutCanonical.amountMinor) ? payoutCanonical.amountMinor : null,
-      currency,
-      payoutMultiplier,
-      amountMultiplier: 0,
-      unit: 'major',
-      source: 'myBetUpdated',
-    },
-  }
 }
 
 /**

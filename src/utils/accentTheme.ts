@@ -52,8 +52,8 @@ export function accentRgbWithBrightness(
   }
 }
 
-/** Matches `index.css` per `data-app-mode` (sports/logger share root surfaces). */
-export type AppViewMode = 'sports' | 'casino' | 'logger'
+/** Matches `index.css` per `data-app-mode` . */
+export type AppViewMode = 'sports' | 'casino'
 
 const MODE_SURFACES: Record<
   AppViewMode,
@@ -67,13 +67,6 @@ const MODE_SURFACES: Record<
     textMuted: '#8b919c',
   },
   casino: {
-    bgDeep: '#0c0d10',
-    bgCard: '#13151a',
-    bgElevated: '#1a1d24',
-    text: '#eceef2',
-    textMuted: '#8b919c',
-  },
-  logger: {
     bgDeep: '#0c0d10',
     bgCard: '#13151a',
     bgElevated: '#1a1d24',
@@ -179,6 +172,6 @@ export const ACCENT_THEME_VAR_KEYS = [
 export const ACCENT_PRESETS: { label: string; hex: string }[] = [
   { label: 'Sports', hex: '#00ff88' },
   { label: 'Casino', hex: '#b61f34' },
-  { label: 'Logger', hex: '#ff7a1a' },
+  { label: 'Orange', hex: '#ff7a1a' },
   { label: 'Cyan', hex: '#00f0ff' },
 ]

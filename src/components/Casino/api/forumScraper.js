@@ -3,6 +3,7 @@
  * Analog zum SSP – zum Prüfen/Verifizieren von Forum-Challenges.
  */
 
+import { getT } from '../../../i18n/useT'
 import { StakeApi } from '../../../api/client'
 import { logApiCall } from '../utils/apiLogger'
 import { fetchAllRateLimited, isRateLimitMessage } from '../utils/rateLimitedFetch'
@@ -96,7 +97,7 @@ async function fetchBetDetails(accessToken, betIdentifier) {
       if (!bet?.bet) continue
       const b = bet.bet
       if (b.amount == null) {
-        return { failed: true, iid: betIdentifier, error: `Wett-Typ ${b.__typename || '?'} nicht unterstützt` }
+        return { failed: true, iid: betIdentifier, error: getT()(`Wett-Typ ${b.__typename || '?'} nicht unterstützt`, `Bet type ${b.__typename || '?'} not supported`) }
       }
       const game = bet.game
       return {
@@ -129,7 +130,7 @@ async function fetchBetDetails(accessToken, betIdentifier) {
     if (window.electronAPI?.getSessionToken) sessionToken = sessionToken || (await window.electronAPI.getSessionToken())
   } catch (_) {}
   const preview = await fetchBetPreviewRest(variants[0] || betIdentifier, sessionToken)
-  return preview || { failed: true, iid: betIdentifier, error: 'Wette bei Stake nicht gefunden' }
+  return preview || { failed: true, iid: betIdentifier, error: getT()('Wette bei Stake nicht gefunden', 'Bet not found on Stake') }
 }
 
 /** Geladene Wetten dieser Sitzung — erneutes Laden eines Threads kostet so keine Abfragen. */
@@ -152,7 +153,8 @@ export async function loadForumBets(ids, accessToken, onProgress) {
       onProgress?.(
         cachedCount + done,
         ids.length,
-        `Bet ${cachedCount + done}/${ids.length}${waitMs ? ` · Stake-Limit, warte ${waitMs / 1000}s` : ''}`
+        getT()(`Wette ${cachedCount + done} von ${ids.length}`, `Bet ${cachedCount + done} of ${ids.length}`) +
+          (waitMs ? getT()(`, Stake bremst, noch ${Math.round(waitMs / 1000)} Sekunden`, `, Stake is limiting, ${Math.round(waitMs / 1000)} seconds left`) : '')
       ),
   })
   const fresh = new Map(missing.map((id, i) => [id, results[i]]))
@@ -257,7 +259,7 @@ async function fetchForumPageViaSession(pageUrl, referer, allowChallenge = true)
   const r = await window.electronAPI.forumFetchTopicHtml({ url: pageUrl, referer, allowChallenge })
   if (!r || r.skipped) return null
   const data = typeof r.data === 'string' ? r.data : ''
-  if (!r.ok && !data) throw new Error(r.error || 'Seite konnte nicht geladen werden')
+  if (!r.ok && !data) throw new Error(r.error || getT()('Seite konnte nicht geladen werden', 'Page could not be loaded'))
   const cloudflare = Boolean(r.cloudflare) || isForumChallengeHtml(data)
   return {
     status: cloudflare ? 403 : (r.status || 0),
@@ -282,12 +284,12 @@ async function fetchForumPageSmart(pageUrl, referer, allowChallenge = true) {
   const res = await tryForumPageSessionThen404Fallback(pageUrl, referer, allowChallenge)
   if (res) return res
   throw new Error(
-    'Forum BrowserWindow scrape is unavailable. Restart the app, or use Stake Community login then Load again.'
+    getT()('Das Forum kann nur in der App geladen werden. Starte sie neu oder melde dich im Forum an und lade erneut.', 'The forum can only be loaded in the app. Restart it, or sign in to the forum and load again.')
   )
 }
 
 const PAGE_DELAY_MS = 1200
-const CF_MESSAGE = 'Cloudflare-Prüfung nicht abgeschlossen'
+const cloudflareMessage = () => getT()('Cloudflare-Prüfung nicht abgeschlossen', 'Cloudflare check not completed')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function forumPageUrl(baseUrl, page) {
@@ -309,7 +311,7 @@ async function fetchThreadPage(pageUrl, page, referer, onProgress, pageDelayMs) 
     res = await fetchForumPageSmart(pageUrl, referer, false)
   }
   if (res.cloudflare || res.status === 403) {
-    onProgress?.(0, 0, `Cloudflare-Prüfung auf Seite ${page} – bitte im Fenster bestätigen`)
+    onProgress?.(0, 0, getT()(`Cloudflare prüft Seite ${page}. Bitte im Fenster bestätigen.`, `Cloudflare is checking page ${page}. Please confirm in the window.`))
     res = await fetchForumPageSmart(pageUrl, referer, true)
   }
   return res
@@ -322,7 +324,7 @@ function collectPage(html, page, allIds, problems, unrecognized) {
   for (const raw of findUnrecognizedBetIds(html)) {
     if (unrecognized.has(raw)) continue
     unrecognized.add(raw)
-    problems.push({ type: 'id', where: `Seite ${page}`, message: `Bet-ID nicht erkannt: ${raw}` })
+    problems.push({ type: 'id', where: getT()(`Seite ${page}`, `Page ${page}`), message: getT()(`Bet-ID nicht erkannt: ${raw}`, `Bet ID not recognised: ${raw}`) })
   }
   return pageIds
 }
@@ -339,13 +341,13 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
   const { onProgress, maxBets = 9999, pageDelayMs = PAGE_DELAY_MS } = opts
   const url = (forumUrl || '').trim()
   if (!url || !url.includes('stakecommunity.com/topic/')) {
-    throw new Error('Please enter a valid Stake Community topic URL (https://stakecommunity.com/topic/...)')
+    throw new Error(getT()('Das ist kein Link zu einem Thread auf stakecommunity.com.', 'This is not a link to a thread on stakecommunity.com.'))
   }
 
   const baseUrl = getTopicBaseUrl(url)
 
   if (!window.electronAPI?.forumFetchTopicHtml) {
-    throw new Error('Forum scraper requires Electron BrowserWindow fetch (forumFetchTopicHtml).')
+    throw new Error(getT()('Das Forum kann nur in der App geladen werden.', 'The forum can only be loaded in the app.'))
   }
 
   let referer = 'https://stakecommunity.com/'
@@ -360,12 +362,12 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
   const visited = new Set()
   const maxPages = 100
   const startedAt = Date.now()
-  const missingPage = (n, message) => problems.push({ type: 'page', page: n, where: `Seite ${n}`, message })
+  const missingPage = (n, message) => problems.push({ type: 'page', page: n, where: getT()(`Seite ${n}`, `Page ${n}`), message })
 
   while (page < maxPages && currentUrl && !visited.has(currentUrl)) {
     visited.add(currentUrl)
     page += 1
-    onProgress?.(0, 0, `Seite ${page}${totalPagesHint > 1 ? `/${totalPagesHint}` : ''}`)
+    onProgress?.(0, 0, totalPagesHint > 1 ? getT()(`Seite ${page} von ${totalPagesHint}`, `Page ${page} of ${totalPagesHint}`) : getT()(`Seite ${page}`, `Page ${page}`))
 
     let error = ''
     let stop = false
@@ -376,7 +378,7 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
       html = typeof res.data === 'string' ? res.data : String(res.data ?? '')
       resolvedBase = res.finalUrl || currentUrl
       if (res.cloudflare || res.status === 403) {
-        error = CF_MESSAGE
+        error = cloudflareMessage()
         stop = true
       } else if (res.status === 404 && page > 1 && page > totalPagesHint) {
         break // normales Ende der Paginierung
@@ -400,7 +402,7 @@ export async function scrapeForumBets(forumUrl, accessToken, opts = {}) {
       })
       missingPage(page, error)
       if (stop || failuresInRow >= 2) {
-        for (let n = page + 1; n <= totalPagesHint; n++) missingPage(n, `nicht geladen (${error})`)
+        for (let n = page + 1; n <= totalPagesHint; n++) missingPage(n, getT()(`nicht geladen (${error})`, `not loaded (${error})`))
         break
       }
       if (page < totalPagesHint) nextUrl = forumPageUrl(baseUrl, page + 1)
@@ -477,12 +479,12 @@ export async function retryForumPages(forumUrl, pages, accessToken, opts = {}) {
   const unrecognized = new Set()
   for (let i = 0; i < pages.length; i++) {
     const page = pages[i]
-    const missing = (n, message) => problems.push({ type: 'page', page: n, where: `Seite ${n}`, message })
-    onProgress?.(i, pages.length, `Seite ${page} (${i + 1}/${pages.length})`)
+    const missing = (n, message) => problems.push({ type: 'page', page: n, where: getT()(`Seite ${n}`, `Page ${n}`), message })
+    onProgress?.(i, pages.length, getT()(`Seite ${page}, ${i + 1} von ${pages.length}`, `Page ${page}, ${i + 1} of ${pages.length}`))
     try {
       const res = await fetchThreadPage(forumPageUrl(baseUrl, page), page, forumPageUrl(baseUrl, 1), onProgress, pageDelayMs)
       if (res.cloudflare || res.status === 403) {
-        for (const n of pages.slice(i)) missing(n, CF_MESSAGE)
+        for (const n of pages.slice(i)) missing(n, cloudflareMessage())
         break
       }
       if (res.status >= 400) missing(page, `HTTP ${res.status}`)

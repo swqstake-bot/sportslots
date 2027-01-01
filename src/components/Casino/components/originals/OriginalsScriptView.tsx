@@ -5,44 +5,58 @@
 
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { useWorkspaceSessionStatus } from '../../../../hooks/useWorkspaceSessionStatus'
-import OriginalsProfitChart, { profitsToChartData } from '../OriginalsProfitChart'
-import { Button } from '../ui/Button'
+import { hasStakeRate, missingRateMessage } from '../../../../utils/stakeRate'
+import { useRunControl } from '../../../../engine/runControls'
+import { Chart, Num, Row } from '../../../Pult/kit'
+import { formatClock, formatFine, formatTimes } from '../../../Pult/pultFormat'
 import { fetchCurrencyRates } from '../../api/stakeChallenges'
 import OriginalsScriptBuilder from './scriptBuilder/OriginalsScriptBuilder'
 import { runProfileJson, runScriptAsProfile, CODE_MODE_DEFAULT_INTERVAL_MS, CODE_MODE_MIN_INTERVAL_MS } from './scriptEngine/runScript'
-import { formatScriptSessionDuration, type ScriptSessionStats } from './scriptEngine/scriptSessionStats'
+import type { ScriptSessionStats } from './scriptEngine/scriptSessionStats'
 import { isScriptDisplayableBetShareId } from './scriptEngine/scriptHouseBetIdBridge'
+import { addToSeries, emptySeries, type Series } from '../../../../utils/series'
 import { useCasinoBetListReset } from '../../utils/casinoBetSession'
 import {
   KENO_B2B_INFINITY_WAGER_PROFILE_JSON,
-  KENO_B2B_INFINITY_WAGER_SCRIPT,
   KENO_B2B_COMPLEX_TP_PROFILE_JSON,
-  KENO_B2B_COMPLEX_TP_SCRIPT,
   KENO_B2B_HIGH_10_500_PROFILE_JSON,
   KENO_HEATMAP_CYCLE_PROFILE_JSON,
-  KENO_HEATMAP_CYCLE_SCRIPT,
 } from './keno/kenoWageringProfile'
 import {
   LIMBO_B2B_RANDOM_MULTI_200_PROFILE_JSON,
-  LIMBO_B2B_RANDOM_MULTI_200_SCRIPT,
   LIMBO_B2B_SMART_HUNT_500_PROFILE_JSON,
-  LIMBO_B2B_SMART_HUNT_500_SCRIPT,
 } from './limbo/limboWageringProfile'
 import {
   BACCARAT_HEDGE_WAGER_65K_PROFILE_JSON,
-  BACCARAT_HEDGE_WAGER_65K_SCRIPT,
 } from './baccarat/baccaratWageringProfile'
 import {
   DICE_B2B_WAGER_PROFILE_JSON,
-  DICE_B2B_WAGER_SCRIPT,
   DICE_RECOVERY_LIMBO_PROFILE_JSON,
   DICE_ROTATION_HYBRID_PROFILE_JSON,
   DICE_SELF_RECOVERY_PROFILE_JSON,
   DICE_HUNT_THEN_GRIND_PROFILE_JSON,
 } from './dice/diceWageringProfile'
+import SessionFacts from './workbench/SessionFacts'
 import WorkbenchCurrencySelect from './workbench/WorkbenchCurrencySelect'
+import { getT, useT } from '../../../../i18n/useT'
 
 type ScriptSubTab = 'run' | 'builder'
+
+/** Mitgelieferte Profile. */
+const PRESETS = [
+  { id: 'keno-20k', game: 'Keno', de: 'B2B, bis 20.000 $ Umsatz', en: 'B2B, up to $20,000 wagered', json: KENO_B2B_INFINITY_WAGER_PROFILE_JSON },
+  { id: 'keno-tp', game: 'Keno', de: 'B2B mit Auszahlung, bis 20.000 $ Umsatz', en: 'B2B with cash-out, up to $20,000 wagered', json: KENO_B2B_COMPLEX_TP_PROFILE_JSON },
+  { id: 'keno-500', game: 'Keno', de: 'Hohes Risiko, 50 $ auf 500 $', en: 'High risk, $50 to $500', json: KENO_B2B_HIGH_10_500_PROFILE_JSON },
+  { id: 'keno-heat', game: 'Keno', de: 'Häufige Zahlen zählen und spielen', en: 'Count and play frequent numbers', json: KENO_HEATMAP_CYCLE_PROFILE_JSON },
+  { id: 'limbo-200', game: 'Limbo', de: 'B2B mit Zufallsziel, 200 $ Gewinn', en: 'B2B with random target, $200 profit', json: LIMBO_B2B_RANDOM_MULTI_200_PROFILE_JSON },
+  { id: 'limbo-500', game: 'Limbo', de: 'Jagd bis 15×, 500 $ Gewinn', en: 'Hunt up to 15×, $500 profit', json: LIMBO_B2B_SMART_HUNT_500_PROFILE_JSON },
+  { id: 'dice-15k', game: 'Dice', de: 'B2B auf 2×, bis 15.000 $ Umsatz', en: 'B2B at 2×, up to $15,000 wagered', json: DICE_B2B_WAGER_PROFILE_JSON },
+  { id: 'dice-limbo', game: 'Dice', de: 'Nach 6 Verlusten auf Limbo ausweichen', en: 'Move to Limbo after 6 losses', json: DICE_RECOVERY_LIMBO_PROFILE_JSON },
+  { id: 'dice-rotation', game: 'Dice', de: 'Umsatz, Limbo und Jagd im Wechsel', en: 'Wager, Limbo and hunt in turn', json: DICE_ROTATION_HYBRID_PROFILE_JSON },
+  { id: 'dice-recover', game: 'Dice', de: 'Ab 12 $ Verlust Einsatz mal 1,5', en: 'Stake times 1.5 from a $12 loss', json: DICE_SELF_RECOVERY_PROFILE_JSON },
+  { id: 'dice-1000', game: 'Dice', de: 'Jagd mit 50 $, danach kleiner Umsatz', en: 'Hunt with $50, then small wagering', json: DICE_HUNT_THEN_GRIND_PROFILE_JSON },
+  { id: 'baccarat-65k', game: 'Baccarat', de: 'Player und Banker je 50 $, bis 65.000 $ Umsatz', en: 'Player and Banker $50 each, up to $65,000 wagered', json: BACCARAT_HEDGE_WAGER_65K_PROFILE_JSON },
+]
 
 type BetRow = {
   betIndex: number
@@ -61,106 +75,6 @@ function shortenBetId(id: string, max = 14): string {
   return `${id.slice(0, max)}…`
 }
 
-/** Kleine Crypto-/B2B-Einsätze nicht auf 2 Dezimalen künstlich runden. */
-function formatScriptUsd(n: number): string {
-  const v = Number(n)
-  if (!Number.isFinite(v)) return '—'
-  if (v !== 0 && Math.abs(v) < 0.1) return v.toFixed(4)
-  return v.toFixed(2)
-}
-
-/** Kumulativer Profit pro Bet-Index (1-basiert, wie stats.bets). */
-function upsertChartProfit(prev: number[], betIndex: number, profit: number): number[] {
-  if (betIndex < 1) return prev
-  const idx = betIndex - 1
-  if (idx < prev.length) {
-    const next = [...prev]
-    next[idx] = profit
-    return next
-  }
-  if (idx === prev.length) {
-    return [...prev, profit]
-  }
-  return prev
-}
-
-function StatItem({
-  label,
-  value,
-  valueClass = 'text-[var(--text)]',
-}: {
-  label: string
-  value: string
-  valueClass?: string
-}) {
-  return (
-    <div className="min-w-0 leading-tight" title={`${label}: ${value}`}>
-      <div className="text-[9px] text-[var(--text-muted)]">{label}</div>
-      <div
-        className={`text-[11px] font-medium tabular-nums break-all whitespace-normal ${valueClass}`}
-      >
-        {value}
-      </div>
-    </div>
-  )
-}
-
-function ScriptStatsPanel({ stats, wide = false }: { stats: ScriptSessionStats; wide?: boolean }) {
-  const profitCls = stats.profit >= 0 ? 'text-emerald-400' : 'text-red-400'
-  const green = 'text-emerald-400'
-  const items: { label: string; value: string; valueClass?: string }[] = [
-    { label: 'Bets', value: String(stats.bets) },
-    { label: 'Wagered', value: `$${formatScriptUsd(stats.totalWagered)}` },
-    { label: 'W / L', value: `${stats.wins} / ${stats.losses}` },
-    { label: 'Win%', value: `${stats.bets ? ((stats.wins / stats.bets) * 100).toFixed(1) : '0'}%` },
-    { label: 'Profit', value: `${stats.profit >= 0 ? '+' : ''}$${formatScriptUsd(stats.profit)}`, valueClass: profitCls },
-    { label: 'Max×', value: stats.maxMulti > 0 ? `${stats.maxMulti.toFixed(2)}×` : '—' },
-    {
-      label: 'B2B×',
-      value: stats.maxB2bMulti > 1.001 ? `${stats.maxB2bMulti.toFixed(2)}×` : '—',
-      valueClass: stats.maxB2bMulti > 1.001 ? green : undefined,
-    },
-    {
-      label: 'Best',
-      value: stats.maxWinUsd > 0 ? `$${formatScriptUsd(stats.maxWinUsd)}` : '—',
-      valueClass: stats.maxWinUsd > 0 ? green : undefined,
-    },
-    {
-      label: 'Round+',
-      value: stats.maxRoundProfitUsd > 0 ? `+$${formatScriptUsd(stats.maxRoundProfitUsd)}` : '—',
-      valueClass: stats.maxRoundProfitUsd > 0 ? green : undefined,
-    },
-    { label: 'MaxBet', value: stats.maxBetUsd > 0 ? `$${formatScriptUsd(stats.maxBetUsd)}` : '—' },
-    { label: 'Bets/s', value: stats.betsPerSec > 0 ? stats.betsPerSec.toFixed(2) : '—' },
-    {
-      label: 'B2B↑',
-      value: stats.longestB2bStreak > 0 ? String(stats.longestB2bStreak) : '—',
-      valueClass: stats.longestB2bStreak > 0 ? green : undefined,
-    },
-    { label: 'B2B', value: stats.currentB2bStreak > 0 ? String(stats.currentB2bStreak) : '—' },
-    { label: 'Streak', value: stats.longestWinStreak > 0 ? String(stats.longestWinStreak) : '—' },
-    { label: 'Time', value: formatScriptSessionDuration(stats.sessionElapsedMs) },
-    { label: 'Peel', value: stats.b2bSecuredUsd > 0 ? `$${stats.b2bSecuredUsd.toFixed(2)}` : '—' },
-    {
-      label: 'Avg',
-      value: stats.bets > 0 ? `$${(stats.totalWagered / stats.bets).toFixed(3)}` : '—',
-    },
-  ]
-  return (
-    <div
-      className={
-        wide
-          ? 'grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-x-3 gap-y-1.5 w-full'
-          : 'grid grid-cols-3 sm:grid-cols-4 gap-x-2.5 gap-y-2 sm:w-[18rem] lg:w-[20rem] shrink-0 content-start'
-      }
-    >
-      {items.map((item) => (
-        <StatItem key={item.label} label={item.label} value={item.value} valueClass={item.valueClass} />
-      ))}
-    </div>
-  )
-}
-
 function upsertBetRow(prev: BetRow[], row: BetRow): BetRow[] {
   const last = prev[prev.length - 1]
   if (last && last.betIndex === row.betIndex) {
@@ -170,27 +84,25 @@ function upsertBetRow(prev: BetRow[], row: BetRow): BetRow[] {
 }
 
 export default function OriginalsScriptView() {
+  const t = useT()
   const [subTab, setSubTab] = useState<ScriptSubTab>('run')
-  const [scriptPath, setScriptPath] = useState('')
-  const [profilePath, setProfilePath] = useState('')
-  const [scriptContent, setScriptContent] = useState('')
-  const [profileContent, setProfileContent] = useState('')
+  const [source, setSource] = useState('')
   const [currency, setCurrency] = useState('usdc')
-  const [intervalMs, setIntervalMs] = useState(String(CODE_MODE_DEFAULT_INTERVAL_MS))
+  const [intervalMs, setIntervalMs] = useState(CODE_MODE_DEFAULT_INTERVAL_MS)
   const [running, setRunning] = useState(false)
   const [runCurrency, setRunCurrency] = useState<string | null>(null)
   useWorkspaceSessionStatus('originals-code', {
-    source: 'originals', label: 'Originals · Code', state: running ? 'running' : null,
+    source: 'originals', label: t('Originals, Code', 'Originals, code'), state: running ? 'running' : null,
     currency: runCurrency ?? currency, destination: { view: 'casino', casinoMode: 'originals' },
   })
   const [logLines, setLogLines] = useState<string[]>([])
   const [lastStats, setLastStats] = useState<ScriptSessionStats | null>(null)
-  const [chartProfits, setChartProfits] = useState<number[]>([])
-  const [chartSessionKey, setChartSessionKey] = useState(0)
+  const [chart, setChart] = useState<Series>(emptySeries)
   const [betList, setBetList] = useState<BetRow[]>([])
   const [copiedBetIndex, setCopiedBetIndex] = useState<number | null>(null)
-  const [appVersion, setAppVersion] = useState<string>('…')
   const stopRef = useRef<(() => void) | null>(null)
+  /** Zählt Start und Stopp: ein Start, der noch auf Kurse wartet, gilt nach Stopp oder Verlassen nicht mehr. */
+  const runIdRef = useRef(0)
   const uiFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const executeScriptUiFlushRef = useRef<() => void>(() => {})
   const pendingUiRef = useRef<{
@@ -198,20 +110,8 @@ export default function OriginalsScriptView() {
     bet: BetRow | null
   }>({ stats: null, bet: null })
 
-  useEffect(() => {
-    const api = (window as any).electronAPI
-    void (async () => {
-      if (api?.getAppVersion) {
-        const v = await api.getAppVersion()
-        setAppVersion(v ?? '…')
-      } else if (api?.version) {
-        setAppVersion(api.version)
-      }
-    })()
-  }, [])
-
   const addLog = useCallback((msg: string) => {
-    setLogLines((prev) => [`[${new Date().toLocaleTimeString()}] ${msg}`, ...prev].slice(0, 100))
+    setLogLines((prev) => [`[${formatClock()}] ${msg}`, ...prev].slice(0, 100))
   }, [])
 
   const executeScriptUiFlush = useCallback(() => {
@@ -221,7 +121,7 @@ export default function OriginalsScriptView() {
     if (snap.stats) {
       const stats = snap.stats
       setLastStats(stats)
-      setChartProfits((prev) => upsertChartProfit(prev, stats.bets, stats.profit))
+      setChart((prev) => addToSeries(prev, stats.profit))
     }
     if (snap.bet) {
       setBetList((prev) => upsertBetRow(prev, snap.bet!))
@@ -259,19 +159,24 @@ export default function OriginalsScriptView() {
   }, [executeScriptUiFlush])
 
   const handleStart = useCallback(async () => {
-    const profileJson = profileContent.trim()
-    const scriptCode = scriptContent.trim()
-    if (!profileJson && !scriptCode) {
-      addLog('Please paste profile JSON or script code.')
-      return
-    }
-    addLog('Loading exchange rates (stake = USD)...')
+    const code = source.trim()
+    if (!code) return
+    if (stopRef.current) return
+    const runId = ++runIdRef.current
+    setRunning(true)
+    setRunCurrency(currency)
+    addLog(getT()('Wechselkurse werden geladen …', 'Loading exchange rates …'))
     let usdRates: Record<string, number> = {}
     try {
       usdRates = (await fetchCurrencyRates('')) ?? {}
-      if (Object.keys(usdRates).length > 0) addLog('Exchange rates loaded.')
     } catch {
-      addLog('Exchange rates not loaded - stake is used 1:1 as currency unit.')
+      /* hasStakeRate entscheidet unten */
+    }
+    if (runIdRef.current !== runId) return
+    if (!hasStakeRate(currency, usdRates)) {
+      addLog(missingRateMessage(currency))
+      setRunning(false)
+      return
     }
     let accessToken: string | undefined
     try {
@@ -279,15 +184,11 @@ export default function OriginalsScriptView() {
     } catch {
       accessToken = undefined
     }
+    if (runIdRef.current !== runId) return
     if (!accessToken?.trim()) {
-      addLog('No session token — Bet IDs come from houseBets only after login.')
+      addLog(getT()('Nicht bei Stake angemeldet, Wett-IDs kommen erst nach der Anmeldung.', 'Not signed in to Stake, bet IDs arrive after signing in.'))
     }
-    const parsedInterval = Number(intervalMs)
-    const requestInterval =
-      Number.isFinite(parsedInterval) && parsedInterval > 0
-        ? Math.max(CODE_MODE_MIN_INTERVAL_MS, Math.round(parsedInterval))
-        : CODE_MODE_DEFAULT_INTERVAL_MS
-    const paceDefaults = { requestInterval }
+    const paceDefaults = { requestInterval: Math.max(CODE_MODE_MIN_INTERVAL_MS, Math.round(intervalMs)) }
     const callbacks = {
       onLog: addLog,
       onBetPlaced: (r: {
@@ -335,7 +236,11 @@ export default function OriginalsScriptView() {
         pendingUiRef.current.stats = stats
         flushScriptUi()
       },
-      onStopped: () => setRunning(false),
+      onStopped: () => {
+        if (runIdRef.current !== runId) return
+        stopRef.current = null
+        setRunning(false)
+      },
       onSeedReset: () => {},
       onBetShareId: (betIndex: number, betId: string) => {
         setBetList((prev) =>
@@ -343,46 +248,30 @@ export default function OriginalsScriptView() {
         )
       },
     }
-    if (profileJson) {
-      const stop = runProfileJson(profileJson, currency, callbacks, usdRates, accessToken, paceDefaults)
-      if (stop) {
-        setRunCurrency(currency)
-        stopRef.current = stop
-        setChartProfits([])
-        setChartSessionKey((k) => k + 1)
-        setLastStats(null)
-        setBetList([])
-        setRunning(true)
-        addLog('Profile started. Bet size = USD.')
-      }
-    } else if (scriptCode) {
-      const looksLikeJson = scriptCode.startsWith('{') && (scriptCode.includes('"game"') || scriptCode.includes('"options"'))
-      const stop = looksLikeJson
-        ? runProfileJson(scriptCode, currency, callbacks, usdRates, accessToken, paceDefaults)
-        : runScriptAsProfile(scriptCode, currency, callbacks, usdRates, accessToken, paceDefaults)
-      if (stop) {
-        setRunCurrency(currency)
-        stopRef.current = stop
-        setChartProfits([])
-        setChartSessionKey((k) => k + 1)
-        setLastStats(null)
-        setBetList([])
-        setRunning(true)
-        addLog(looksLikeJson ? 'Profile (JSON) started. Bet size = USD.' : 'Script config extracted, session started. Bet size = USD.')
-      }
+    const isProfile = code.startsWith('{')
+    const stop = (isProfile ? runProfileJson : runScriptAsProfile)(code, currency, callbacks, usdRates, accessToken, paceDefaults)
+    if (!stop) {
+      setRunning(false)
+      return
     }
-  }, [profileContent, scriptContent, currency, intervalMs, addLog, flushScriptUi])
+    stopRef.current = stop
+    setChart(emptySeries())
+    setLastStats(null)
+    setBetList([])
+    addLog(getT()('Gestartet, Einsätze in Dollar.', 'Started, stakes in dollars.'))
+  }, [source, currency, intervalMs, addLog, flushScriptUi])
 
   const handleStop = useCallback(() => {
-    if (stopRef.current) {
-      stopRef.current()
-      stopRef.current = null
-      setRunning(false)
-      addLog('Stopped.')
-    }
+    runIdRef.current += 1
+    stopRef.current?.()
+    stopRef.current = null
+    setRunning(false)
+    addLog(getT()('Gestoppt.', 'Stopped.'))
   }, [addLog])
+  useRunControl('originals-code', handleStop, lastStats?.profit)
 
   const clearScriptRunSession = useCallback(() => {
+    runIdRef.current += 1
     if (stopRef.current) {
       stopRef.current()
       stopRef.current = null
@@ -394,21 +283,19 @@ export default function OriginalsScriptView() {
     pendingUiRef.current = { stats: null, bet: null }
     setRunning(false)
     setBetList([])
-    setChartProfits([])
+    setChart(emptySeries())
     setLastStats(null)
     setCopiedBetIndex(null)
-    setChartSessionKey((k) => k + 1)
   }, [])
 
   useCasinoBetListReset(clearScriptRunSession)
 
   const handleResetStats = useCallback(() => {
-    setChartProfits([])
-    setChartSessionKey((k) => k + 1)
+    setChart(emptySeries())
     setLastStats(null)
     setBetList([])
     setCopiedBetIndex(null)
-    addLog('Statistics reset.')
+    addLog(getT()('Statistik zurückgesetzt.', 'Statistics reset.'))
   }, [addLog])
 
   const copyBetId = useCallback((betId: string, betIndex: number) => {
@@ -417,444 +304,127 @@ export default function OriginalsScriptView() {
     window.setTimeout(() => setCopiedBetIndex((cur) => (cur === betIndex ? null : cur)), 2000)
   }, [])
 
+  const loadPreset = (id: string) => {
+    const preset = PRESETS.find((entry) => entry.id === id)
+    if (!preset) return
+    setSource(preset.json)
+    addLog(getT()(`Vorlage übernommen: ${preset.game}, ${preset.de}`, `Preset loaded: ${preset.game}, ${preset.en}`))
+  }
+  const games = [...new Set(PRESETS.map((preset) => preset.game))]
+
   return (
-    <div className="casino-card space-y-4">
-      <h3 className="casino-card-header text-base flex items-center justify-between gap-2">
-        <span className="flex items-center gap-2">
-          <span className="casino-card-header-accent" />
-          Script mode
-        </span>
-        <span className="text-xs font-mono text-[var(--text-muted)]" title="App version (from main process, correct after auto-update)">
-          v{appVersion}
-        </span>
-      </h3>
-
-      <div className="flex gap-2 w-fit">
-        <Button
-          type="button"
-          variant={subTab === 'run' ? 'primary' : 'secondary'}
-          size="sm"
-          onClick={() => setSubTab('run')}
-        >
-          Run script
-        </Button>
-        <Button
-          type="button"
-          variant={subTab === 'builder' ? 'primary' : 'secondary'}
-          size="sm"
-          onClick={() => setSubTab('builder')}
-        >
-          Script Builder
-        </Button>
+    <div className="kit kit-main">
+      <div className="kit-segment" role="group" aria-label={t('Code-Modus', 'Code mode')}>
+        <button type="button" aria-pressed={subTab === 'run'} onClick={() => setSubTab('run')}>{t('Profil ausführen', 'Run a profile')}</button>
+        <button type="button" aria-pressed={subTab === 'builder'} onClick={() => setSubTab('builder')}>{t('Profil zusammenstellen', 'Build a profile')}</button>
       </div>
 
-      <div className={`space-y-4 ${subTab !== 'run' ? 'hidden' : ''}`}>
-          <p className="text-sm text-[var(--text-muted)]">
-            Paste a <strong>profile (.json)</strong> and press Start - or paste a <strong>script (.js)</strong>, then the config (game, stake, ...) is extracted and executed as a session. <strong>Stake is always in USD</strong> (e.g. 0.01 = $0.01); with another currency it is converted on start.
-          </p>
-          <div className="flex gap-3 items-center flex-wrap">
-            <div className="flex gap-2 items-center">
-              <label className="text-xs text-[var(--text-muted)]">Currency</label>
-              <WorkbenchCurrencySelect value={currency} onChange={setCurrency} showBalances />
-            </div>
-            <label className="flex gap-2 items-center text-xs text-[var(--text-muted)]">
-              Interval (ms)
-              <input
-                type="number"
-                min={CODE_MODE_MIN_INTERVAL_MS}
-                step={10}
-                value={intervalMs}
+      <div className="kit-split" hidden={subTab !== 'run'}>
+        <div className="kit-main">
+          <section className="kit-panel">
+            <div className="kit-head">
+              <h2>{t('Profil oder Skript', 'Profile or script')}</h2>
+              <select
+                aria-label={t('Vorlage laden', 'Load a preset')}
+                value=""
                 disabled={running}
-                onChange={(e) => setIntervalMs(e.target.value)}
-                className="w-20 bg-[var(--bg-deep)] border border-[var(--border)] rounded-lg px-2 py-1.5 text-sm text-[var(--text)] tabular-nums"
-                title="Start-to-start delay. Default 110ms (~9/s). Floor 70ms."
-              />
-            </label>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs text-[var(--text-muted)] mb-1">Script (.js) — contents</label>
-              <input
-                type="text"
-                value={scriptPath}
-                onChange={(e) => setScriptPath(e.target.value)}
-                placeholder="Optional: path"
-                className="w-full bg-[var(--bg-deep)] border border-[var(--border)] rounded-lg px-3 py-2 text-sm mb-2"
-              />
-              <textarea
-                value={scriptContent}
-                onChange={(e) => setScriptContent(e.target.value)}
-                placeholder="Paste script code (game=, initialBetSize=, ... are extracted)"
-                rows={8}
-                className="w-full bg-[var(--bg-deep)] border border-[var(--border)] rounded-lg px-3 py-2 text-sm font-mono text-[var(--text)] placeholder-[var(--text-muted)] focus:ring-2 focus:ring-[var(--accent)] outline-none resize-y"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-[var(--text-muted)] mb-1">Profile (.json) — contents</label>
-              <input
-                type="text"
-                value={profilePath}
-                onChange={(e) => setProfilePath(e.target.value)}
-                placeholder="Optional: path"
-                className="w-full bg-[var(--bg-deep)] border border-[var(--border)] rounded-lg px-3 py-2 text-sm mb-2"
-              />
-              <textarea
-                value={profileContent}
-                onChange={(e) => setProfileContent(e.target.value)}
-                placeholder='Paste profile JSON (e.g. { "name": "...", "options": { "game": "keno", ... } })'
-                rows={8}
-                className="w-full bg-[var(--bg-deep)] border border-[var(--border)] rounded-lg px-3 py-2 text-sm font-mono text-[var(--text)] placeholder-[var(--text-muted)] focus:ring-2 focus:ring-[var(--accent)] outline-none resize-y"
-              />
-            </div>
-          </div>
-          <div className="flex gap-2 items-center flex-wrap">
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(KENO_B2B_INFINITY_WAGER_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('keno-b2b-infinity-20k.json')
-                addLog('Preset: Keno B2B Infinity Wager (Medium · 20k) → Profile JSON')
-              }}
-            >
-              Preset: Keno B2B 20k
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setScriptContent(KENO_B2B_INFINITY_WAGER_SCRIPT)
-                setProfileContent('')
-                setScriptPath('keno-b2b-infinity.js')
-                addLog('Preset: Keno B2B Script (Medium)')
-              }}
-            >
-              Preset: Keno Script
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(KENO_B2B_COMPLEX_TP_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('keno-b2b-complex-tp-20k.json')
-                addLog('Preset: Keno B2B Complex TP (5 wins / mult / % · 20k)')
-              }}
-            >
-              Preset: B2B Complex TP
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setScriptContent(KENO_B2B_COMPLEX_TP_SCRIPT)
-                setProfileContent('')
-                setScriptPath('keno-b2b-complex-tp.js')
-                addLog('Preset: Keno B2B Complex TP Script')
-              }}
-            >
-              Preset: Complex Script
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(KENO_B2B_HIGH_10_500_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('keno-b2b-high-10-500.json')
-                addLog('Preset: Keno High · 10 · B2B ($50 → $500)')
-              }}
-            >
-              Preset: High·10 → $500
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(KENO_HEATMAP_CYCLE_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('keno-heatmap-cycle.json')
-                addLog('Preset: Keno Heatmap Cycle (100×1¢ → 20×10¢)')
-              }}
-            >
-              Preset: Heatmap Cycle
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setScriptContent(KENO_HEATMAP_CYCLE_SCRIPT)
-                setProfileContent('')
-                setScriptPath('keno-heatmap-cycle.js')
-                addLog('Preset: Keno Heatmap Cycle Script')
-              }}
-            >
-              Preset: Heatmap Script
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(LIMBO_B2B_RANDOM_MULTI_200_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('limbo-b2b-random-200.json')
-                addLog('Preset: Limbo B2B Random 1.5–10× · $200 profit · ~$4.5k wagered')
-              }}
-            >
-              Preset: Limbo B2B
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setScriptContent(LIMBO_B2B_RANDOM_MULTI_200_SCRIPT)
-                setProfileContent('')
-                setScriptPath('limbo-b2b-random.js')
-                addLog('Preset: Limbo B2B Script (random multi 1.5–10×)')
-              }}
-            >
-              Preset: Limbo Script
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setScriptContent(LIMBO_B2B_SMART_HUNT_500_SCRIPT)
-                setProfileContent('')
-                setScriptPath('limbo-b2b-smart-hunt-500.js')
-                addLog('Preset: Limbo Smart Hunt Script · log 1.1–15× · Smart peel · $500')
-              }}
-            >
-              Preset: Limbo $500 Hunt
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(LIMBO_B2B_SMART_HUNT_500_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('limbo-b2b-smart-hunt-500.json')
-                addLog('Preset: Limbo Smart Hunt Profile · $500')
-              }}
-            >
-              Preset: Limbo $500 JSON
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setScriptContent(BACCARAT_HEDGE_WAGER_65K_SCRIPT)
-                setProfileContent('')
-                setScriptPath('baccarat-hedge-65k.js')
-                addLog('Preset: Baccarat Hedge · $50 Player + $50 Banker · stop $65k wagered')
-              }}
-            >
-              Preset: Baccarat 65k
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(BACCARAT_HEDGE_WAGER_65K_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('baccarat-hedge-65k.json')
-                addLog('Preset: Baccarat Hedge Profile · $65k')
-              }}
-            >
-              Preset: Baccarat 65k JSON
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setScriptContent(DICE_B2B_WAGER_SCRIPT)
-                setProfileContent('')
-                setScriptPath('dice-b2b-wager.js')
-                addLog('Preset: Dice B2B Wager Script (2× · Smart TP · 15k)')
-              }}
-            >
-              Preset: Dice Script
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(DICE_B2B_WAGER_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('dice-b2b-wager.json')
-                addLog('Preset: Dice B2B Wager (2× · Smart TP · 15k)')
-              }}
-            >
-              Preset: Dice B2B
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(DICE_RECOVERY_LIMBO_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('dice-recovery-limbo.json')
-                addLog('Preset: Dice → Limbo Recovery (6-loss streak)')
-              }}
-            >
-              Preset: Dice+Recovery
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(DICE_ROTATION_HYBRID_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('dice-rotation-hybrid.json')
-                addLog('Preset: Dice Rotation (Wager → Limbo → Hunt)')
-              }}
-            >
-              Preset: Dice Rotation
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(DICE_SELF_RECOVERY_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('dice-self-recovery.json')
-                addLog('Preset: Dice Self-Recovery (1.5× martingale @ -$12)')
-              }}
-            >
-              Preset: Dice Self-Rec
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={running}
-              onClick={() => {
-                setProfileContent(DICE_HUNT_THEN_GRIND_PROFILE_JSON)
-                setScriptContent('')
-                setProfilePath('dice-hunt-then-grind.json')
-                addLog('Preset: $50 B2B hunt + take-profit → +$950 then 98% grind. Lottery first.')
-              }}
-            >
-              Preset: 50→1k grind
-            </Button>
-            <Button onClick={handleStart} disabled={running}>
-              Start
-            </Button>
-            {running && (
-              <Button onClick={handleStop} variant="secondary">
-                Stop
-              </Button>
-            )}
-            <Button onClick={handleResetStats} variant="secondary" disabled={running}>
-              Reset stats
-            </Button>
-          </div>
-
-          {(chartProfits.length > 0 || lastStats) && (
-            <div>
-              <div className="text-xs font-medium text-[var(--text-muted)] mb-1.5">Chart & stats</div>
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
-                {chartProfits.length > 0 && (
-                  <div className="min-w-0 flex-1 h-32 shrink-0 overflow-hidden">
-                    <OriginalsProfitChart
-                      chartData={profitsToChartData(chartProfits)}
-                      height={128}
-                      domainResetKey={chartSessionKey}
-                      compact
-                    />
-                  </div>
-                )}
-                {lastStats && (
-                  <ScriptStatsPanel stats={lastStats} wide={chartProfits.length === 0} />
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="text-xs font-medium text-[var(--text-muted)] mb-1">Last 30 bets</div>
-          <div className="max-h-48 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-deep)]/50">
-            <div className="grid grid-cols-[minmax(3rem,auto)_minmax(5rem,1fr)_repeat(5,minmax(3rem,auto))] gap-x-2 gap-y-0 px-2 py-2 text-[10px] uppercase tracking-widest text-[var(--text-muted)] border-b border-[var(--border-subtle)] sticky top-0 bg-[var(--bg-deep)]">
-              <div>Game</div>
-              <div>Bet ID</div>
-              <div className="text-right">BetSize ($)</div>
-              <div className="text-right">Payout ($)</div>
-              <div className="text-right">Multi</div>
-              <div className="text-right">B2B Multi</div>
-              <div className="text-right">Round ($)</div>
-            </div>
-            {[...betList].reverse().map((b, i) => (
-              <div
-                key={`${b.betIndex}-${i}`}
-                className="grid grid-cols-[minmax(3rem,auto)_minmax(5rem,1fr)_repeat(5,minmax(3rem,auto))] gap-x-2 gap-y-0 px-2 py-1.5 text-xs border-b border-[var(--border-subtle)]/60 items-center"
+                onChange={(event) => loadPreset(event.target.value)}
               >
-                <div className="font-mono text-[var(--text)]">{b.game}</div>
-                <div className="flex items-center gap-1 min-w-0">
-                  {b.betId && isScriptDisplayableBetShareId(b.betId) ? (
-                    <>
-                      <span className="font-mono text-[10px] text-[var(--text-muted)] truncate" title={b.betId}>
-                        {shortenBetId(b.betId, 18)}
-                      </span>
-                      <button
-                        type="button"
-                        className="shrink-0 text-[10px] px-1.5 py-0.5 rounded border border-[var(--border-subtle)] text-[var(--accent)] hover:bg-[var(--accent)]/10"
-                        title={`Copy bet ID (${b.betId})`}
-                        onClick={() => copyBetId(b.betId!, b.betIndex)}
-                      >
-                        {copiedBetIndex === b.betIndex ? '✓' : 'Copy'}
-                      </button>
-                    </>
-                  ) : (
-                    <span className="text-[var(--text-muted)]">—</span>
-                  )}
-                </div>
-                <div className="text-right font-mono text-[var(--text)]">{formatScriptUsd(b.betSizeUsd)}</div>
-                <div className={`text-right font-mono ${b.win ? 'text-emerald-400' : 'text-red-400'}`}>{formatScriptUsd(b.payoutUsd)}</div>
-                <div className="text-right font-mono text-[var(--text)]">
-                  {b.win ? `${b.multi.toFixed(2)}x` : '0.00x'}
-                </div>
-                <div className={`text-right font-mono ${b.b2bMulti > 1.001 ? 'text-emerald-400' : 'text-[var(--text-muted)]'}`}>
-                  {b.b2bMulti > 1.001 ? `${b.b2bMulti.toFixed(2)}x` : '—'}
-                </div>
-                <div className={`text-right font-mono ${b.roundProfitUsd >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                  {b.roundProfitUsd >= 0 ? '+' : ''}{formatScriptUsd(b.roundProfitUsd)}
-                </div>
-              </div>
-            ))}
-            {betList.length === 0 && (
-              <div className="px-2 py-3 text-[var(--text-muted)] text-xs">No bets yet.</div>
-            )}
-          </div>
-
-          {logLines.length > 0 && (
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-deep)] p-2 max-h-40 overflow-y-auto">
-              <div className="text-xs font-medium text-[var(--text-muted)] mb-1">Log</div>
-              {logLines.map((line, i) => (
-                <div key={i} className="text-xs text-[var(--text)] font-mono">{line}</div>
-              ))}
+                <option value="">{t('Vorlage laden …', 'Load a preset …')}</option>
+                {games.map((game) => (
+                  <optgroup key={game} label={game}>
+                    {PRESETS.filter((preset) => preset.game === game).map((preset) => (
+                      <option key={preset.id} value={preset.id}>{t(preset.de, preset.en)}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
             </div>
+            <textarea
+              className="kit-code"
+              aria-label={t('Profil oder Skript', 'Profile or script')}
+              value={source}
+              onChange={(event) => setSource(event.target.value)}
+              placeholder={t('Füg ein Profil (.json) oder ein Skript (.js) ein, oder lade eine Vorlage.', 'Paste a profile (.json) or a script (.js), or load a preset.')}
+              rows={12}
+              spellCheck={false}
+            />
+            <p className="kit-note">{t('Alle Beträge darin sind Dollar. Aus einem Skript werden Spiel, Einsatz und Regeln gelesen, anderer Code wird nicht ausgeführt.', 'All amounts in it are dollars. From a script the bot reads game, stake and rules, other code is not run.')}</p>
+          </section>
+
+          {lastStats && (
+            <section className="kit-panel">
+              <div className="kit-head">
+                <h2>{t('Verlauf', 'History')}</h2>
+                <button type="button" className="pult-btn is-quiet" onClick={handleResetStats} disabled={running}>{t('Leeren', 'Clear')}</button>
+              </div>
+              <SessionFacts stats={lastStats} />
+              <Chart values={chart.values} label={t('Ergebnis im Verlauf', 'Result over time')} />
+            </section>
           )}
+
+          <section className="kit-panel">
+            <div className="kit-head"><h2>{t('Letzte 30 Einsätze', 'Last 30 bets')}</h2></div>
+            {betList.length === 0 ? <p className="kit-note">{t('Noch keine Einsätze.', 'No bets yet.')}</p> : (
+              <div className="kit-scroll" style={{ maxHeight: 320 }}>
+                <table className="kit-table">
+                  <thead>
+                    <tr>
+                      <th>{t('Spiel', 'Game')}</th>
+                      <th className="is-left">{t('Wett-ID', 'Bet ID')}</th>
+                      <th>{t('Einsatz ($)', 'Stake ($)')}</th>
+                      <th>{t('Multiplikator', 'Multiplier')}</th>
+                      <th>{t('Kette', 'Chain')}</th>
+                      <th>{t('Ergebnis ($)', 'Result ($)')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...betList].reverse().map((b, i) => (
+                      <tr key={`${b.betIndex}-${i}`}>
+                        <td>{b.game}</td>
+                        <td className="is-left">
+                          {b.betId && isScriptDisplayableBetShareId(b.betId) ? (
+                            <button type="button" className="kit-link" title={t(`Wett-ID kopieren (${b.betId})`, `Copy bet ID (${b.betId})`)} onClick={() => copyBetId(b.betId!, b.betIndex)}>
+                              {copiedBetIndex === b.betIndex ? t('Kopiert', 'Copied') : shortenBetId(b.betId, 18)}
+                            </button>
+                          ) : '—'}
+                        </td>
+                        <td>{formatFine(b.betSizeUsd)}</td>
+                        <td>{b.win ? formatTimes(b.multi) : '0×'}</td>
+                        <td>{b.b2bMulti > 1.001 ? formatTimes(b.b2bMulti) : '—'}</td>
+                        <td className={`pult-net is-${b.roundProfitUsd >= 0 ? 'up' : 'down'}`}>{b.roundProfitUsd >= 0 ? '+' : ''}{formatFine(b.roundProfitUsd)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+
+        <aside className="kit-panel kit-side pult-settings">
+          <div className="kit-go">
+            {running
+              ? <button type="button" className="pult-btn is-hot" onClick={handleStop}>{t('Stoppen', 'Stop')}</button>
+              : <button type="button" className="pult-btn is-primary" onClick={() => void handleStart()} disabled={!source.trim()}>{t('Starten', 'Start')}</button>}
+          </div>
+          <section>
+          <div className="kit-wide"><WorkbenchCurrencySelect value={currency} onChange={setCurrency} showBalances disabled={running} /></div>
+          <Row label={t('Abstand', 'Interval')} unit="ms" title={t('Zeit von Start zu Start. Standard 110 ms (etwa 9 pro Sekunde), mindestens 70 ms.', 'Time from start to start. Default 110 ms (about 9 per second), at least 70 ms.')}>
+            <Num of={[intervalMs, setIntervalMs]} min={CODE_MODE_MIN_INTERVAL_MS} step={10} label={t('Abstand (ms)', 'Interval (ms)')} disabled={running} />
+          </Row>
+          </section>
+          {logLines.length > 0 && (
+            <details open>
+              <summary>{t('Protokoll', 'Log')}</summary>
+              <pre className="kit-log kit-scroll">{logLines.join('\n')}</pre>
+            </details>
+          )}
+        </aside>
       </div>
 
-      <div className={subTab !== 'builder' ? 'hidden' : ''}>
-        <OriginalsScriptBuilder />
+      <div hidden={subTab !== 'builder'}>
+        <OriginalsScriptBuilder onUse={(json) => { setSource(json); setSubTab('run') }} />
       </div>
     </div>
   )

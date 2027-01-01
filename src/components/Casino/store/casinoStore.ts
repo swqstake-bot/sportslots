@@ -62,6 +62,8 @@ interface CasinoState {
   removePendingPromoAutoStart: (instanceId: string) => void;
 }
 
+const PERSISTED_SLOTS_MAX = 40;
+
 export const useCasinoStore = create<CasinoState>()(
   persist(
     (set, get) => ({
@@ -159,6 +161,10 @@ export const useCasinoStore = create<CasinoState>()(
         sharedTargetCurrency: state.sharedTargetCurrency,
         sharedCryptoOnly: state.sharedCryptoOnly,
         favorites: state.favorites,
+        // Auswahl über den Neustart behalten, ohne Challenge-Ziele. Sehr große Auswahlen (Bonus Hunt „All“) nicht.
+        selectedSlotInstances: state.selectedSlotInstances.length > PERSISTED_SLOTS_MAX ? [] : state.selectedSlotInstances.map(
+          ({ id, slug, sourceCurrency, targetCurrency }) => ({ id, slug, sourceCurrency, targetCurrency })
+        ),
       }),
     }
   )

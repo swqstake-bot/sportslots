@@ -24,8 +24,8 @@ interface CasinoModeContentProps {
   playLogRefreshKey: number
   recentBets: any[]
   setSaveSlotSetOpen: (v: boolean) => void
-  clearSlotHistoryForInstances: () => void
   handleToggleSlot: (slug: string) => void
+  onSlotSetsChanged: () => void
   handleAddInstance: (slug: string, source?: string | null, target?: string | null, blocked?: boolean) => void
   handleRemoveInstance: (instanceId: string) => void
   handleToggleFavorite: (slug: string) => void
@@ -38,6 +38,7 @@ interface CasinoModeContentProps {
   onStopInstance?: (instanceId: string) => void
   handleApplyFirstSlotSettings: () => void
   getSlotControlRef: (instanceId: string) => any
+  getSlotControl: (instanceId: string) => any
   handlePlayLogUpdate: () => void
   handleDiscoveredSlots: (added: { slug: string; name: string; providerId: string; thumbnailUrl?: string }[]) => void
   handleSelectChallenge: (challenge: CasinoChallengeSelection) => void
@@ -55,8 +56,8 @@ export function CasinoModeContent(props: CasinoModeContentProps) {
     playLogRefreshKey,
     recentBets,
     setSaveSlotSetOpen,
-    clearSlotHistoryForInstances,
     handleToggleSlot,
+    onSlotSetsChanged,
     handleAddInstance,
     handleRemoveInstance,
     handleToggleFavorite,
@@ -69,6 +70,7 @@ export function CasinoModeContent(props: CasinoModeContentProps) {
     onStopInstance,
     handleApplyFirstSlotSettings,
     getSlotControlRef,
+    getSlotControl,
     handlePlayLogUpdate,
     handleDiscoveredSlots,
     handleSelectChallenge,
@@ -78,7 +80,6 @@ export function CasinoModeContent(props: CasinoModeContentProps) {
   // Read state directly from casino store
   const {
     selectedSlotInstances,
-    setSelectedSlotInstances,
     loadedSetId,
     slotSets,
     favorites,
@@ -150,6 +151,7 @@ export function CasinoModeContent(props: CasinoModeContentProps) {
         onStopInstance={onStopInstance}
         handleApplyFirstSlotSettings={handleApplyFirstSlotSettings}
         getSlotControlRef={getSlotControlRef}
+        getSlotControl={getSlotControl}
         handlePlayLogUpdate={handlePlayLogUpdate}
         challengeHandoff={challengeHandoff}
         onDismissChallengeHandoff={onDismissChallengeHandoff}
@@ -163,25 +165,8 @@ export function CasinoModeContent(props: CasinoModeContentProps) {
         <BonusHuntControl
           accessToken={token}
           slots={webSlots as any}
-          selectedSlugs={selectedSlugs as any}
-          onToggleSlot={handleToggleSlot}
-          onSelectAll={() =>
-            setSelectedSlotInstances(
-              webSlots.map((s: any) => ({
-                id: `inst_${Date.now()}_${s.slug}_${Math.random().toString(36).slice(2, 9)}`,
-                slug: s.slug,
-                sourceCurrency: sharedSourceCurrency,
-                targetCurrency: sharedTargetCurrency,
-              }))
-            )
-          }
-          onSelectNone={clearSlotHistoryForInstances}
-          slotSets={slotSets as any}
-          loadedSetId={loadedSetId}
-          onLoadSlotSet={handleLoadSet}
-          onSaveSlotSet={() => setSaveSlotSetOpen(true)}
-          onDeleteSlotSet={handleDeleteSet}
-          onToggleFavorite={handleToggleFavorite}
+          initialSlugs={selectedSlugs as any}
+          onSlotSetsChanged={onSlotSetsChanged}
           favorites={favorites as any}
         />
       </div>

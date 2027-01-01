@@ -1,3 +1,5 @@
+import { getT } from '../i18n/useT';
+import { formatNet, formatUsd } from '../components/Pult/pultFormat';
 /**
  * Pure AutoBet helpers: strategy behaviour, exposure/dedup bookkeeping and session risk limits.
  * Kept free of React/stores so the rules can be unit-tested.
@@ -215,18 +217,20 @@ export function riskLimitStopReason(limits: RiskLimits, state: RiskState): strin
   const tp = Number(limits.takeProfitUsd) || 0;
   const maxInvest = Number(limits.sessionMaxInvestUsd) || 0;
   const daily = Number(limits.dailyStakeLimitUsd) || 0;
+  const t = getT();
+  const usd = formatUsd;
   if (sl > 0 && state.sessionNetUsd <= -sl) {
-    return `Stop-loss reached: session result ${state.sessionNetUsd.toFixed(2)} USD (limit −${sl} USD).`;
+    return t(`Verlustgrenze erreicht: ${formatNet(state.sessionNetUsd)}, erlaubt sind ${usd(sl)} Verlust.`, `Loss limit reached: ${formatNet(state.sessionNetUsd)}, allowed is a loss of ${usd(sl)}.`);
   }
   if (tp > 0 && state.sessionNetUsd >= tp) {
-    return `Take-profit reached: session result +${state.sessionNetUsd.toFixed(2)} USD (target ${tp} USD).`;
+    return t(`Gewinnziel erreicht: ${formatNet(state.sessionNetUsd)}, Ziel war ${usd(tp)}.`, `Profit target reached: ${formatNet(state.sessionNetUsd)}, target was ${usd(tp)}.`);
   }
   const eps = 1e-9;
   if (maxInvest > 0 && state.sessionInvestedUsd + state.nextStakeUsd > maxInvest + eps) {
-    return `Session stake limit reached: ${state.sessionInvestedUsd.toFixed(2)} of ${maxInvest} USD used.`;
+    return t(`Einsatz je Sitzung ausgeschöpft: ${usd(state.sessionInvestedUsd)} von ${usd(maxInvest)}.`, `Stake per session used up: ${usd(state.sessionInvestedUsd)} of ${usd(maxInvest)}.`);
   }
   if (daily > 0 && state.dailyStakedUsd + state.nextStakeUsd > daily + eps) {
-    return `Daily stake limit reached: ${state.dailyStakedUsd.toFixed(2)} of ${daily} USD staked today.`;
+    return t(`Einsatz je Tag ausgeschöpft: ${usd(state.dailyStakedUsd)} von ${usd(daily)}.`, `Stake per day used up: ${usd(state.dailyStakedUsd)} of ${usd(daily)}.`);
   }
   return null;
 }

@@ -23,6 +23,7 @@ import type { CasinoChallengeSelection } from './types'
 import './styles/design-tokens.css'
 import './casino.css'
 import './styles/casino-ux.css'
+import { getT } from '../../i18n/useT'
 
 const THEME_KEY = CASINO_STORAGE_KEYS.theme
 
@@ -78,6 +79,7 @@ export default function CasinoView() {
     }
     return cb
   }, [])
+  const getSlotControl = useCallback((instanceId: string) => slotControlRefsMap.current.get(instanceId), [])
   const [recentBets, setRecentBets] = useState<any[]>([])
 
   const onCasinoBetSessionCleared = useCallback(() => {
@@ -85,18 +87,19 @@ export default function CasinoView() {
   }, [])
   useCasinoBetSessionLifecycle(onCasinoBetSessionCleared)
   const preferredSite = useStakeSiteStore((s) => s.preferredSite)
-  const walletBalances = useUserStore((s) => s.balances)
+  // Nur welche Währungen es gibt, nicht die Beträge: sonst zeichnet jede Guthaben-Meldung den ganzen Bereich neu.
+  const ownedCurrencyKey = useUserStore((s) => Object.keys(s.balances || {}).sort().join(','))
   const [supportedCurrencies] = useState<{ value: string; label: string }[]>(ALL_CURRENCIES) // Removed unused setter
 
   // Memoize to prevent infinite loop from unstable array reference
   const displayedCurrencies = useMemo(() => {
-    const ownedCodes = Object.keys(walletBalances || {})
+    const ownedCodes = ownedCurrencyKey ? ownedCurrencyKey.split(',') : []
     return preferredSite === 'eu'
       ? buildSelectableCurrencyOptions({ site: 'eu', ownedCodes })
       : sharedCryptoOnly
         ? supportedCurrencies.filter((c) => !isFiat(c.value) || isStable(c.value))
         : supportedCurrencies
-  }, [preferredSite, walletBalances, sharedCryptoOnly, supportedCurrencies])
+  }, [preferredSite, ownedCurrencyKey, sharedCryptoOnly, supportedCurrencies])
 
   // Auto-switch currency if filtered out / EU: source === target
   // Guard setters to prevent infinite loop (only set when value changes)
@@ -179,7 +182,7 @@ export default function CasinoView() {
       if (stopAllCountRef.current !== stopCount) return
       const failed = results.filter((ok) => !ok).length
       if (failed > 0) {
-        showToast(`${failed} slot${failed === 1 ? '' : 's'} need a session`, 'info')
+        showToast(getT()(`${failed} Slots konnten nicht starten, ihnen fehlt die Verbindung`, `${failed} slot${failed === 1 ? '' : 's'} need a session`), 'info')
       }
     })()
   }, [selectedSlotInstances, showToast])
@@ -213,7 +216,7 @@ export default function CasinoView() {
     for (let i = 1; i < selectedSlotInstances.length; i++) {
       refs.get(selectedSlotInstances[i].id)?.applySettings?.(settings)
     }
-    showToast('Applied first slot settings to all slots', 'success')
+    showToast(getT()('Einstellungen der ersten Kachel auf alle übertragen', 'Applied first slot settings to all slots'), 'success')
   }, [selectedSlotInstances, useSharedCurrency, showToast, setSharedSourceCurrency, setSharedTargetCurrency])
 
   const handleCasinoLogin = useCallback(async () => {
@@ -276,7 +279,7 @@ export default function CasinoView() {
 
   const handleDeleteSet = (id: string, e: any) => {
     e.stopPropagation()
-    if (!confirm('Delete slot set?')) return
+    if (!confirm(getT()('Dieses Set löschen?', 'Delete slot set?'))) return
     deleteSlotSet(id)
     setSlotSets(loadSlotSets())
     if (loadedSetId === id) setLoadedSetId('')
@@ -304,7 +307,7 @@ export default function CasinoView() {
         if (res.ok) {
            setSlotSets(loadSlotSets())
            setImportError('')
-           showToast('Sets importiert!', 'success')
+           showToast(getT()('Sets geladen', 'Sets imported'), 'success')
         } else {
            setImportError(res.error || 'Import error')
         }
@@ -332,7 +335,7 @@ export default function CasinoView() {
 
   const handleAddInstance = useCallback((slug: string, source?: string | null, target?: string | null, blocked?: boolean) => {
     if (blocked) {
-      showToast('Hacksaw supports only one session per game', 'info')
+      showToast(getT()('Bei Hacksaw geht jedes Spiel nur einmal gleichzeitig', 'Hacksaw supports only one session per game'), 'info')
       return
     }
     setSelectedSlotInstances((prev) => [
@@ -436,7 +439,7 @@ export default function CasinoView() {
           targetMultiplier: Number.isFinite(Number(challenge.targetMultiplier)) ? Number(challenge.targetMultiplier) : undefined,
         })
       }
-      showToast(`Challenge loaded: ${challenge.gameName || challenge.gameSlug}`, 'success')
+      showToast(`${getT()('Challenge geladen', 'Challenge loaded')}: ${challenge.gameName || challenge.gameSlug}`, 'success')
   }, [setMode, sharedSourceCurrency, sharedTargetCurrency, showToast])
 
   useEffect(() => {
@@ -482,14 +485,6 @@ export default function CasinoView() {
       return <div className="p-8 text-center text-[var(--text-muted)]">Loading Casino Session...</div>
   }
 
-  const clearSlotHistoryForInstances = () => {
-    setSelectedSlotInstances((prev) => {
-      const slugsToClear = [...new Set(prev.map((i) => i.slug))]
-      slugsToClear.forEach((s) => clearSlotHistory(s).catch(() => {}))
-      return []
-    })
-  }
-
   return (
     <CasinoShell
       error={error}
@@ -511,8 +506,8 @@ export default function CasinoView() {
         playLogRefreshKey={playLogRefreshKey}
         recentBets={recentBets}
         setSaveSlotSetOpen={setSaveSlotSetOpen}
-        clearSlotHistoryForInstances={clearSlotHistoryForInstances}
         handleToggleSlot={handleToggleSlot}
+        onSlotSetsChanged={() => setSlotSets(loadSlotSets())}
         handleAddInstance={handleAddInstance}
         handleRemoveInstance={handleRemoveInstance}
         handleToggleFavorite={handleToggleFavorite}
@@ -525,6 +520,7 @@ export default function CasinoView() {
         onStopInstance={handleStopInstance}
         handleApplyFirstSlotSettings={handleApplyFirstSlotSettings}
         getSlotControlRef={getSlotControlRef}
+        getSlotControl={getSlotControl}
         handlePlayLogUpdate={handlePlayLogUpdate}
         handleDiscoveredSlots={handleDiscoveredSlots}
         handleSelectChallenge={handleSelectChallenge}

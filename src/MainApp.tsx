@@ -1,8 +1,8 @@
 import './index.css';
-import './components/Sports/sports.css';
 import './components/AppShell/app-shell.css';
 import './components/AppShell/workspace.css';
-import { useState, useEffect, useCallback, Component } from 'react';
+import './components/Pult/pult.css';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, Component } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
 import { StakeApi } from './api/client';
 import { Queries } from './api/queries';
@@ -15,7 +15,6 @@ import { useUserStore, type SportBet } from './store/userStore';
 import { useUiStore } from './store/uiStore';
 import { useAccentInlineStyle } from './hooks/useAccentInlineStyle';
 import CasinoView from './components/Casino/CasinoView';
-import LoggerView from './components/Logger/LoggerView';
 import { KeyAuthLogin } from './components/KeyAuthLogin';
 import { isKeyAuthEnabled } from './api/keyauth';
 import { UpdaterNotification } from './components/UpdaterNotification';
@@ -24,12 +23,19 @@ import { GlobalToast } from './components/ui/GlobalToast';
 import { getChangelogForVersion } from './constants/changelogs';
 import { AppHeader } from './components/AppShell/AppHeader';
 import { WorkspaceSidebar } from './components/AppShell/WorkspaceSidebar';
+import { AccountPage } from './components/Pult/AccountPage';
 import { WorkspaceOverview } from './components/AppShell/WorkspaceOverview';
 import { WorkspaceSettings } from './components/AppShell/WorkspaceSettings';
 import type { WorkspaceDestination } from './components/AppShell/workspaceNavigation';
+import { PultRail } from './components/Pult/PultRail';
+import { PultHeader } from './components/Pult/PultHeader';
+import { PultDock } from './components/Pult/PultDock';
+import { AreaBoundary } from './components/Pult/AreaBoundary';
+import { PULT_AREAS, locatePult, type PultAreaId, type PultTab } from './components/Pult/pultNavigation';
 import { AppBrandMark } from './components/AppShell/AppBrandMark';
 import { WindowTitleBar } from './components/AppShell/WindowTitleBar';
-import { APP_NAME, APP_TAGLINE } from './constants/branding';
+import { useT } from './i18n/useT';
+import { APP_NAME } from './constants/branding';
 import { refreshWalletBalances } from './utils/walletBalance';
 import { startFinishedSportBetsSync } from './store/finishedSportBets';
 import { refreshStakeSiteFromMain, useStakeSiteStore } from './store/stakeSiteStore';
@@ -74,6 +80,7 @@ function App() {
     return sessionStorage.getItem('keyauth_ok') === '1';
   });
 
+  const t = useT();
   const { user, setUser, setActiveBets } = useUserStore();
   const showToast = useUiStore((s) => s.showToast);
   const {
@@ -83,9 +90,26 @@ function App() {
     sidebarCollapsed,
     setSidebarCollapsed,
     workspaceDensity,
+    shell,
+    pultTheme,
+    challengeHubTab,
+    sportsCenterTab,
   } = useUiStore();
+  const isPult = shell === 'pult';
 
-  const accentInlineStyle = useAccentInlineStyle();
+  // Am <html>, damit auch Dialoge außerhalb der App-Fläche das Aussehen übernehmen.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (isPult) {
+      root.dataset.shell = 'pult';
+      root.dataset.pultTheme = pultTheme;
+    } else {
+      delete root.dataset.shell;
+      delete root.dataset.pultTheme;
+    }
+  }, [isPult, pultTheme]);
+
+  const accentInlineStyle = useAccentInlineStyle(!isPult);
   const preferredSite = useStakeSiteStore((s) => s.preferredSite);
   const [isLoading, setIsLoading] = useState(false);
   // Keep visited workspaces in place: switching pages must not clear imported
@@ -107,6 +131,17 @@ function App() {
       ...(target.slotInstanceId ? { slotWorkbenchFocus: { instanceId: target.slotInstanceId, revision: (state.slotWorkbenchFocus?.revision || 0) + 1 } } : {}),
     }));
   }, [preferredSite]);
+
+  const pultPlace = locatePult({ view: currentView, casinoMode, hubTab: challengeHubTab, sportsTab: sportsCenterTab });
+  // Jeder Bereich öffnet wieder den Reiter, auf dem man ihn verlassen hat.
+  const lastPultTab = useRef<Partial<Record<PultAreaId, PultTab>>>({});
+  useEffect(() => {
+    lastPultTab.current[pultPlace.area.id] = pultPlace.tab;
+  }, [pultPlace.area.id, pultPlace.tab]);
+  const openPultArea = useCallback((id: PultAreaId) => {
+    const area = PULT_AREAS.find((entry) => entry.id === id);
+    if (area) navigate((lastPultTab.current[id] ?? area.tabs[0]).destination);
+  }, [navigate]);
 
   // Changelog State
   const [showChangelog, setShowChangelog] = useState(false);
@@ -242,7 +277,8 @@ function App() {
       setUser(userData);
 
       try {
-        await refreshWalletBalances();
+        // Im Hintergrund hält walletBalanceSync das Guthaben aktuell.
+        if (!options?.silent) await refreshWalletBalances();
         const withActiveBets = options?.withActiveBets ?? shouldFetchActiveSportBets();
         if (withActiveBets && userData.name) {
           await fetchActiveSportBets(userData.name);
@@ -273,16 +309,21 @@ function App() {
   // Initial load & polling (balances always; active sport bets only when sports UI needs them)
   useEffect(() => {
     fetchData({ withActiveBets: needsActiveSportBets });
+    let tick = 0;
     const interval = setInterval(() => {
+        tick += 1;
         const currentUser = useUserStore.getState().user;
-        if (currentUser) {
+        if (!currentUser) return;
+        if (tick % 6 === 0) {
             fetchData({ withActiveBets: shouldFetchActiveSportBets(), silent: true });
+        } else if (shouldFetchActiveSportBets() && currentUser.name) {
+            void fetchActiveSportBets(currentUser.name).catch((err) => console.error('Error fetching bets', err));
         }
     }, 10000);
     
     console.log(`MainApp mounted - ${APP_NAME} UI should be visible`);
     return () => clearInterval(interval);
-  }, [fetchData, isAuthenticated, needsActiveSportBets, shouldFetchActiveSportBets]);
+  }, [fetchData, fetchActiveSportBets, isAuthenticated, needsActiveSportBets, shouldFetchActiveSportBets]);
 
   useEffect(() => {
     if (!isAuthenticated || !needsActiveSportBets) return;
@@ -330,6 +371,7 @@ function App() {
       }}
       data-app-mode={currentView}
       data-density={workspaceDensity}
+      data-shell={shell}
     >
       <WindowTitleBar />
       <GlobalToast />
@@ -342,42 +384,41 @@ function App() {
       />
 
       <div className="workspace-layout">
-        <WorkspaceSidebar currentView={currentView} casinoMode={casinoMode} collapsed={sidebarCollapsed} hideSports={preferredSite === 'eu'} onToggleCollapsed={() => setSidebarCollapsed(!sidebarCollapsed)} onNavigate={navigate} />
+        {/* Nur Rahmen wechseln: die Seiten darunter behalten ihren Platz im Baum, laufende Bots laufen weiter. */}
+        {isPult
+          ? <PultRail current={pultPlace.area.id} hideSports={preferredSite === 'eu'} onSelect={openPultArea} connection={{ currentView, userName: user?.name, onLogin: handleLogin, onSessionRevalidate: handleSessionRevalidate, onSiteChanged: handleSiteChanged, onNavigate: navigate }} />
+          : <WorkspaceSidebar currentView={currentView} casinoMode={casinoMode} collapsed={sidebarCollapsed} hideSports={preferredSite === 'eu'} onToggleCollapsed={() => setSidebarCollapsed(!sidebarCollapsed)} onNavigate={navigate} />}
         <div className="workspace-content">
-          <AppHeader {...appHeaderProps} />
+          {isPult
+            ? <PultHeader area={pultPlace.area} tab={pultPlace.tab} onSelect={(tab) => navigate(tab.destination)} />
+            : <AppHeader {...appHeaderProps} />}
           <main className="workspace-pages" id="workspace-main">
             <section className="workspace-page workspace-page-casino" hidden={currentView !== 'casino'} aria-label="Casino workspace">
-              <CasinoView />
+              <AreaBoundary name="Casino"><CasinoView /></AreaBoundary>
             </section>
             {visitedViews.has('sports') && <section className="workspace-page workspace-page-sports" hidden={currentView !== 'sports'} aria-label="Sports workspace">
-              <div className="sports-bot-main sports-view sports-bot-main--full">
+              <div>
                   {user ? (
-                    <AutoBetView layout="wide" />
+                    <AreaBoundary name="Sport"><AutoBetView /></AreaBoundary>
                   ) : (
                       <div className="app-login-empty" style={{ minHeight: '100%' }}>
                       <AppBrandMark size={56} />
-                      <h2>Welcome to {APP_NAME}</h2>
-                      <p>
-                        {APP_TAGLINE}. Login with Stake.com to configure AutoBet and manage your sport bets.
-                      </p>
+                      <h2>{t('Melde dich bei Stake an', 'Log in to Stake')}</h2>
+                      <p>{t('Danach kannst du hier AutoBet starten und deine Wettscheine sehen.', 'Then you can start AutoBet here and see your bet slips.')}</p>
                       <button type="button" onClick={() => void handleLogin()}>
-                        Login with Stake
+                        {t('Bei Stake anmelden', 'Log in with Stake')}
                       </button>
                     </div>
                   )}
               </div>
             </section>}
 
-            {visitedViews.has('logger') && (
-              <section className="workspace-page app-view-logger" hidden={currentView !== 'logger'} aria-label="Import analysis">
-                <LoggerView />
-              </section>
-            )}
-            {currentView === 'overview' && <section className="workspace-page"><WorkspaceOverview userName={user?.name} onNavigate={navigate} /></section>}
+            {currentView === 'overview' && <section className="workspace-page">{shell === 'pult' ? <AccountPage userName={user?.name} onNavigate={navigate} /> : <WorkspaceOverview userName={user?.name} onNavigate={navigate} />}</section>}
             {currentView === 'settings' && <section className="workspace-page"><WorkspaceSettings onNavigate={navigate} onLogin={handleLogin} onSessionRevalidate={handleSessionRevalidate} onRefresh={() => { void fetchData() }} /></section>}
           </main>
         </div>
       </div>
+      {isPult && <PultDock onOpen={navigate} />}
       {/* AutoBet Manager (Headless): always mounted to avoid remount restarts */}
       <AutoBetManager />
       <CopyBetManager />

@@ -57,11 +57,6 @@ export function deleteSlotSet(id) {
   writeStorageJson(STORAGE_KEY, sets)
 }
 
-export function loadSlotSet(id) {
-  const sets = loadSlotSets()
-  return sets.find((s) => s.id === id)
-}
-
 export function exportSlotSets() {
   const sets = loadSlotSets()
   return JSON.stringify(sets, null, 2)
@@ -129,17 +124,6 @@ export function toggleHasBonusSlug(slug) {
   if (idx >= 0) list.splice(idx, 1)
   else list.push(slug)
   writeStorageJson(HAS_BONUS_KEY, list)
-  return list
-}
-
-/** Entfernt einen Slot aus „hat Bonus“ (z.B. wenn im Rad gedreht und geöffnet) */
-export function removeHasBonusSlug(slug) {
-  const list = loadHasBonusSlugs()
-  const idx = list.indexOf(slug)
-  if (idx >= 0) {
-    list.splice(idx, 1)
-    writeStorageJson(HAS_BONUS_KEY, list)
-  }
   return list
 }
 

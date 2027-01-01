@@ -2,6 +2,7 @@ import {
   createKenoHeatmapTracker,
   pickRandomKenoNumbers,
 } from './kenoHeatmapTracker'
+import { getT } from '../../../../../i18n/useT'
 
 export type KenoHeatmapPhase = 'preroll' | 'attack'
 
@@ -125,7 +126,7 @@ export function tickKenoHeatmapCycle(
     state.phase = 'attack'
     state.betsInPhase = 0
     onLog?.(
-      `Preroll fertig (${config.prerollBets} draws) → attack mit hot picks: ${hot.join(', ')}`
+      getT()(`${config.prerollBets} Ziehungen gezählt, spielt jetzt ${hot.join(', ')}.`, `Counted ${config.prerollBets} draws, now playing ${hot.join(', ')}.`)
     )
     return
   }
@@ -136,7 +137,7 @@ export function tickKenoHeatmapCycle(
     state.cycleNumber += 1
     tracker.reset()
     onLog?.(
-      `Attack-Runde fertig → neuer Preroll (${config.prerollBets}× @ $${config.prerollBetSizeUsd.toFixed(4)}, cycle ${state.cycleNumber})`
+      getT()(`Zählt wieder ${config.prerollBets} Ziehungen, Runde ${state.cycleNumber}.`, `Counting ${config.prerollBets} draws again, round ${state.cycleNumber}.`)
     )
   }
 }

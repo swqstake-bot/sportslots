@@ -2,6 +2,7 @@ import { StakeApi } from '../api/client'
 import { Queries } from '../api/queries'
 import { createEventEnvelope, generateCorrelationId } from '../utils/eventEnvelope'
 import { publishRealtimeEvent } from './realtimeBus'
+import { getT } from '../i18n/useT'
 
 export type SportsRuntimeState = 'idle' | 'placing' | 'placed' | 'failed'
 export type SportsErrorCode = 'validation' | 'auth' | 'rate-limit' | 'transient' | 'unknown'
@@ -32,20 +33,23 @@ export interface PlaceSportBetResult {
 }
 
 function classifySportsError(err: unknown): { code: SportsErrorCode; retryable: boolean; userMessage: string } {
-  const msg = String((err as any)?.message || err || '').toLowerCase()
+  const t = getT()
+  const raw = String((err as any)?.message || err || '').slice(0, 200)
+  const msg = raw.toLowerCase()
   if (msg.includes('stake amount') || msg.includes('valid') || msg.includes('ungültig')) {
-    return { code: 'validation', retryable: false, userMessage: 'Ungültiger Einsatz oder ungültige Auswahl.' }
+    return { code: 'validation', retryable: false, userMessage: t(`Stake lehnt Einsatz oder Auswahl ab: ${raw}`, `Stake rejects the stake or the selection: ${raw}`) }
   }
   if (msg.includes('token') || msg.includes('auth') || msg.includes('session')) {
-    return { code: 'auth', retryable: false, userMessage: 'Session/Authentifizierung fehlgeschlagen.' }
+    return { code: 'auth', retryable: false, userMessage: t('Die Anmeldung bei Stake ist abgelaufen.', 'The Stake login has expired.') }
   }
   if (msg.includes('429') || msg.includes('too many') || msg.includes('rate')) {
-    return { code: 'rate-limit', retryable: true, userMessage: 'Zu viele Anfragen. Bitte kurz warten.' }
+    return { code: 'rate-limit', retryable: true, userMessage: t('Stake meldet zu viele Anfragen.', 'Stake reports too many requests.') }
   }
   if (msg.includes('network') || msg.includes('timeout') || msg.includes('fetch')) {
-    return { code: 'transient', retryable: true, userMessage: 'Temporärer Netzwerkfehler. Neuer Versuch läuft.' }
+    // Nicht wiederholen: Die Wette kann angekommen sein, obwohl die Antwort fehlt.
+    return { code: 'transient', retryable: false, userMessage: t('Keine Antwort von Stake. Sieh bei den Wettscheinen nach, ob die Wette angekommen ist.', 'No answer from Stake. Check the bet slips to see whether the bet arrived.') }
   }
-  return { code: 'unknown', retryable: false, userMessage: 'Sport-Bet konnte nicht platziert werden.' }
+  return { code: 'unknown', retryable: false, userMessage: raw || t('Stake hat die Wette nicht angenommen.', 'Stake did not accept the bet.') }
 }
 
 function sleep(ms: number) {
@@ -84,11 +88,6 @@ export async function placeSportBetWithPolicy(input: PlaceSportBetInput, options
         currency: input.currency,
       }, correlationId)
       publishRealtimeEvent('sports.placeBet.success', envelope.payload, correlationId)
-      try {
-        window.dispatchEvent(new CustomEvent('sports-runtime-event', { detail: envelope }))
-      } catch {
-        // Browser event dispatch failures are non-fatal for runtime flow.
-      }
       return { bet, correlationId, state }
     } catch (err) {
       lastError = err
@@ -101,11 +100,6 @@ export async function placeSportBetWithPolicy(input: PlaceSportBetInput, options
         rawMessage: String((err as any)?.message || err || ''),
       }, correlationId)
       publishRealtimeEvent('sports.placeBet.error', envelope.payload, correlationId)
-      try {
-        window.dispatchEvent(new CustomEvent('sports-runtime-event', { detail: envelope }))
-      } catch {
-        // Browser event dispatch failures are non-fatal for runtime flow.
-      }
       if (!mapped.retryable || attempt >= maxAttempts) {
         state = 'failed'
         const out = new Error(mapped.userMessage) as SportsRuntimeError

@@ -387,6 +387,13 @@ export async function fetchChallengeListPages(accessToken, options = {}) {
       }
     }
 
+    // Schlägt ein ganzer Schwung fehl, bringen weitere Seiten nur noch mehr abgelehnte Anfragen.
+    if (batchResults.every((result) => result._error)) {
+      if (all.length === 0) throw batchResults[0]._error
+      stoppedReason = 'error'
+      break
+    }
+
     if (limitHit) {
       stoppedReason = 'offset_limit'
       break
@@ -430,6 +437,7 @@ export async function fetchChallengeListMerged(accessToken, options = {}) {
   const merged = []
   let totalCount = 0
   let sortsUsed = 0
+  let lastError = null
 
   for (const sort of sorts) {
     let result
@@ -444,7 +452,8 @@ export async function fetchChallengeListMerged(accessToken, options = {}) {
         concurrency,
         delayMs,
       })
-    } catch {
+    } catch (err) {
+      lastError = err
       continue
     }
     if (!result?.challenges?.length) continue
@@ -457,6 +466,9 @@ export async function fetchChallengeListMerged(accessToken, options = {}) {
     }
     if (totalCount > 0 && merged.length >= totalCount) break
   }
+
+  // Sonst sähe eine abgelehnte Anfrage aus wie „keine Challenges“.
+  if (merged.length === 0 && lastError) throw lastError
 
   return {
     challenges: merged,
@@ -561,30 +573,4 @@ export async function fetchClaimedChallengesFirstPage(accessToken) {
     }
   }
   return { challenges: [], totalCount: 0, filter: null }
-}
-
-/**
- * Lädt abgeschlossene Challenges (ChallengeFilterType: finished).
- */
-export async function fetchCompletedChallenges(accessToken, options = {}) {
-  const { segment = 'all' } = options
-  const { challenges: raw, totalCount, truncated, loadedCount } = await fetchChallengeListMerged(
-    accessToken,
-    {
-      maxPagesPerSort: STAKE_CHALLENGE_MAX_PAGES,
-      type: CHALLENGE_FILTER_FINISHED,
-      count: CHALLENGE_FILTER_FINISHED,
-      direction: 'desc',
-    }
-  )
-  const mapped = raw
-    .filter((c) => c.type === 'casino' && c.game?.slug)
-    .map(mapChallengeRow)
-  const filtered = segment === 'weekly' ? mapped.filter(isWeeklyChallenge) : mapped
-  if (truncated && totalCount > loadedCount) {
-    console.warn(
-      `[stakeChallenges] Loaded ${loadedCount} of ${totalCount} finished challenges (Stake offset cap ~${STAKE_CHALLENGE_MAX_OFFSET}).`
-    )
-  }
-  return { challenges: filtered, totalCount: filtered.length || totalCount }
 }

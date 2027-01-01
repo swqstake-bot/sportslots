@@ -36,14 +36,3 @@ export function setChallengeHubResourceMode(next) {
   }
   return resourceMode
 }
-
-export function toggleChallengeHubResourceMode() {
-  return setChallengeHubResourceMode(!resourceMode)
-}
-
-/** @param {(on: boolean) => void} fn */
-export function subscribeChallengeHubResourceMode(fn) {
-  if (typeof fn !== 'function') return () => {}
-  listeners.add(fn)
-  return () => listeners.delete(fn)
-}

@@ -1,8 +1,8 @@
 import { toUnits } from './formatAmount'
 import type { ChallengeHubBetFeedEntry } from './challengeHubLiveFeed'
 
-/** Map hub feed rows → Logger JSONL shape for export / re-import in Logger tab. */
-export function hubFeedEntryToLoggerExport(row: ChallengeHubBetFeedEntry) {
+/** Zeilen für „Spins exportieren“ (eine JSON-Zeile pro Spin). */
+export function spinExportRow(row: ChallengeHubBetFeedEntry) {
   if (!row) return null
   const curr = String(row.currencyCode || 'usd').toLowerCase()
   const betMinor = Number(row.betAmount) || 0
@@ -26,9 +26,9 @@ export function hubFeedEntryToLoggerExport(row: ChallengeHubBetFeedEntry) {
   }
 }
 
-export function hubFeedToLoggerExportRows(rows: ChallengeHubBetFeedEntry[]) {
+export function spinExportRows(rows: ChallengeHubBetFeedEntry[]) {
   if (!rows?.length) return []
-  return rows.map(hubFeedEntryToLoggerExport).filter(Boolean) as NonNullable<
-    ReturnType<typeof hubFeedEntryToLoggerExport>
+  return rows.map(spinExportRow).filter(Boolean) as NonNullable<
+    ReturnType<typeof spinExportRow>
   >[]
 }

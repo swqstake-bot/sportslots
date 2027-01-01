@@ -1,5 +1,4 @@
-import { SESSION_ONLY_HUB_AND_LOGGER } from '../../../config/sessionData'
-import { toMinor } from './formatAmount'
+import { SESSION_ONLY_HUB } from '../../../config/sessionData'
 import { formatStakeShareBetId, pickStakeHouseBetShareRawId } from './stakeBetShareId'
 
 export const TOP_DOMAIN_STORAGE_KEY = 'slotbot_challenge_hub_top_multis_v1'
@@ -43,29 +42,8 @@ export function markHighlightsCleared(now = Date.now()) {
   }
 }
 
-export function rowTimestampMs(row: unknown): number {
-  if (!row || typeof row !== 'object') return 0
-  const r = row as Record<string, unknown>
-  const added = Number(r.addedAt)
-  if (Number.isFinite(added) && added > 0) return added
-  const received = Date.parse(String(r.receivedAt || ''))
-  if (Number.isFinite(received) && received > 0) return received
-  return 0
-}
-
-/** Bulk-Quellen (Logger, IndexedDB, Hydrate) — Live-Feed-Events nicht filtern. */
-export function filterRowsForHighlightsMerge(rows: unknown[]): unknown[] {
-  const floor = getHighlightsClearFloorMs()
-  if (!floor || !rows?.length) return rows || []
-  return rows.filter((row) => {
-    const ts = rowTimestampMs(row)
-    if (!ts) return false
-    return ts >= floor - 250
-  })
-}
-
 export function parseStoredTopEntries(): TopEntry[] {
-  if (SESSION_ONLY_HUB_AND_LOGGER) return []
+  if (SESSION_ONLY_HUB) return []
   try {
     const raw = localStorage.getItem(TOP_DOMAIN_STORAGE_KEY)
     const parsed = raw ? JSON.parse(raw) : []
@@ -240,40 +218,8 @@ export function deriveTopSlots(all: TopEntry[], limit: number): TopSlotEntry[] {
     .slice(0, limit)
 }
 
-export function loggerBetToTopCandidate(row: any): any | null {
-  if (!row || typeof row !== 'object') return null
-  const gameSlug = String(row?.gameSlug || '').trim()
-  const gameName = String(row?.gameName || gameSlug || '').trim()
-  if (!gameSlug && !gameName) return null
-  const status = String(row?.status || '').toLowerCase()
-  if (status.includes('pending') || status.includes('open')) return null
-  const currency = String(row?.currency || 'usd').toLowerCase()
-  const amountMajor = Number(row?.amount)
-  const payoutMajor = Number(row?.payout)
-  if (!Number.isFinite(amountMajor) || !Number.isFinite(payoutMajor) || amountMajor <= 0 || payoutMajor <= 0) return null
-  const betAmount = toMinor(amountMajor, currency)
-  const winAmount = toMinor(payoutMajor, currency)
-  if (!Number.isFinite(betAmount) || !Number.isFinite(winAmount) || betAmount <= 0 || winAmount <= 0) return null
-  return {
-    id: row?.betId || row?.houseId || row?.iid || row?.receivedAt || `${gameSlug}:${amountMajor}:${payoutMajor}`,
-    slotSlug: gameSlug || gameName.toLowerCase().replace(/\s+/g, '-'),
-    slotName: gameName || gameSlug || 'Unknown Slot',
-    betAmount,
-    winAmount,
-    currencyCode: currency.toUpperCase(),
-    shareIid: formatStakeShareBetId(
-      pickStakeHouseBetShareRawId({
-        shareIid: row?.iid ?? null,
-        houseTopId: row?.houseId ?? null,
-      })
-    ) || undefined,
-    addedAt: row?.receivedAt ? Date.parse(String(row.receivedAt)) : Date.now(),
-    hubSettlement: 'settled',
-  }
-}
-
 export function persistTopEntries(entries: TopEntry[]) {
-  if (SESSION_ONLY_HUB_AND_LOGGER) return
+  if (SESSION_ONLY_HUB) return
   try {
     localStorage.setItem(TOP_DOMAIN_STORAGE_KEY, JSON.stringify(entries.slice(0, TOP_DOMAIN_STORAGE_MAX)))
   } catch {

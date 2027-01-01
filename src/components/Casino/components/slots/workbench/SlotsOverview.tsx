@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from 'react'
 import { ALL_CURRENCIES } from '../../../constants/currencies'
 import type { WorkbenchSessionPublish } from './SlotWorkbenchStatsPanel'
 import type { SlotWorkbenchInstance } from './SlotWorkbench'
+import { newestResults, pendingResult, resultMultiplier } from './slotResults'
 import './slots-overview.css'
 
 export type SlotOverviewInstance = SlotWorkbenchInstance & {
@@ -33,27 +34,6 @@ function slotState(session: WorkbenchSessionPublish | undefined): { id: SlotStat
 function currencyLabel(code: string | undefined) {
   if (!code) return null
   return ALL_CURRENCIES.find((entry) => entry.value === code.toLowerCase())?.label || code.toUpperCase()
-}
-
-function pendingResult(bet: any) {
-  return Boolean(bet?.stoppedBonus || bet?.hubSettlement === 'pending')
-}
-
-function resultMultiplier(bet: any): number | null {
-  if (pendingResult(bet)) return null
-  if (bet?.betAmount == null || bet?.winAmount == null) return null
-  const stake = Number(bet?.betAmount)
-  const payout = Number(bet?.winAmount)
-  if (!Number.isFinite(stake) || stake <= 0 || !Number.isFinite(payout) || payout < 0) return null
-  // Both values are the original minor units of this one result's currency.
-  return payout / stake
-}
-
-function newestResults(bets: any[]) {
-  if (bets.length < 2) return bets
-  const firstAt = Number(bets[0]?.addedAt) || 0
-  const lastAt = Number(bets[bets.length - 1]?.addedAt) || 0
-  return firstAt > lastAt ? bets.slice(0, 6) : bets.slice(-6).reverse()
 }
 
 function SlotArtwork({ instance }: { instance: SlotOverviewInstance }) {

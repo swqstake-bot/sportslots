@@ -1,4 +1,19 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.361': [
+    '✨ Neue Oberfläche zum Ausprobieren: links fünf feste Bereiche, jeder Slot als Kachel, unten die Leiste mit allem, was läuft, samt „Alles stoppen“. In Hell und Dunkel, auf Deutsch und Englisch. Einschalten über „Try the new look“ unten links, zurück geht es jederzeit, laufende Bots spielen beim Wechsel weiter',
+    '✨ Alle Seiten sind neu aufgebaut: Originals, Bonus Hunt, Guthaben-Regeln, Challenge-Jagd, Verlauf, Aktionen, Sport und Konto. Überall derselbe Aufbau, Start und Einstellungen stehen rechts',
+    '✨ Der Bereich Import ist weg. Die Konto-Seite zeigt jetzt alle Guthaben in Dollar',
+    '⚠️ Bitte nach dem Update Einsätze und Limits einmal prüfen. Viele Grenzen haben bisher nicht gegriffen und stoppen die Bots jetzt wirklich',
+    '🐛 Einsätze: Fehlt der Kurs einer Währung, startet kein Bot mehr. Bisher wurden aus 0,01 $ dann 0,01 BTC (Originals, Dice Runner, Code, Sport kopieren)',
+    '🐛 Stoppen heißt stoppen: Entfernte Slots, verlassene Spiele und gelöschte Jagden spielen nicht mehr unsichtbar weiter. Nach „Stoppen“ kommt kein weiterer Einsatz, und Stoppen mit sofortigem Starten spielt nicht mehr doppelt',
+    '🐛 Slots: Ohne gewählten Einsatz gilt die kleinste Stufe statt 88,00. Die Auswahl bleibt nach einem Neustart erhalten',
+    '🐛 Bonus Hunt: Die Verlustgrenze rechnet in Dollar statt in Cent, der Startwert ist die kleinste Stufe statt 110 €, und kein Slot spielt über deinem gewählten Höchsteinsatz',
+    '🐛 Jagd: Verlust- und Gewinngrenze funktionieren jetzt, automatisches Einreihen auch ohne vorheriges Laden',
+    '🐛 Telegram: Nachrichten starten nichts mehr von allein, und ein Einsatz aus einer Nachricht ist durch „Höchstens“ begrenzt (ab Werk 5 $)',
+    '🐛 Originals: Turbo endet bei leerem Guthaben und läuft nicht mehr bei Strategien, die vom letzten Ergebnis abhängen. Stopps nach Serien, Tresor und eigene Regeln greifen',
+    '🐛 Sport: Automatisches Auszahlen reagiert erst, wenn du die Zahl fertig eingegeben hast. Limits werden vor jedem Schein geprüft, eine Wette wird bei Netzfehlern nicht doppelt gesetzt, stornierte Scheine zählen nicht als verloren',
+    '⚡ Deutlich weniger Last: Sechs laufende Slots brauchen in der neuen Oberfläche im Testaufbau rund 75 % weniger Rechenzeit',
+  ],
   '1.0.359': [
     '🐛 Slots: „Stop all“ und danach „Start all“ spielt jetzt mit genau demselben Einsatz weiter. Bisher sprang der Einsatz beim Stoppen auf einen Platzhalter (z. B. von 0,20 auf 11,00, bei Pragmatic auf 5,00) und der nächste Start lief damit. Bitte die Einsätze nach dem Update einmal prüfen, denn falsch gespeicherte Werte bleiben stehen',
     '🐛 Slots: Der Einsatz bleibt auch nach einem Neustart der App erhalten. Läuft derselbe Slot mehrfach, behält jedes Fenster seinen eigenen Einsatz bei Stop all und Start all',

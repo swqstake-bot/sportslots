@@ -1,4 +1,4 @@
-import type { AppView, CasinoMode } from '../../store/uiStore'
+import { useUiStore, type AppView, type CasinoMode } from '../../store/uiStore'
 import { AppBrandMark, AppBrandTitle } from './AppBrandMark'
 import { WORKSPACE_NAVIGATION, isWorkspaceItemActive, type WorkspaceDestination, type WorkspaceIconName } from './workspaceNavigation'
 
@@ -17,7 +17,6 @@ export function WorkspaceIcon({ name }: { name: WorkspaceIconName }) {
     casino: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M8 8h.01 M16 8h.01 M12 12h.01 M8 16h.01 M16 16h.01',
     sports: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M5.6 5.6l12.8 12.8 M18.4 5.6 5.6 18.4 M3 12h18 M12 3v18',
     challenges: 'M8 3h8v5a4 4 0 0 1-8 0V3z M8 5H4v2a4 4 0 0 0 4 4 M16 5h4v2a4 4 0 0 1-4 4 M12 12v6 M8 21h8 M9 18h6',
-    analysis: 'M5 3h9l5 5v13H5z M14 3v5h5 M8 17v-4 M12 17v-6 M16 17v-2',
     settings: 'M4 7h16 M4 17h16 M8 4v6 M16 14v6',
   }
   return <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>
@@ -56,6 +55,7 @@ export function WorkspaceSidebar({ currentView, casinoMode, collapsed, hideSport
         })}
       </nav>
       <div className="workspace-sidebar-footer">
+        {!collapsed && <button type="button" className="workspace-sidebar-item workspace-sidebar-try" onClick={() => useUiStore.getState().setShell('pult')}>Try the new look</button>}
         <button type="button" className={`workspace-sidebar-item${currentView === 'settings' ? ' is-active' : ''}`} aria-current={currentView === 'settings' ? 'page' : undefined} aria-label="Settings" title="Settings" onClick={() => onNavigate({ view: 'settings' })}>
           <WorkspaceIcon name="settings" />{!collapsed && <span>Settings</span>}
         </button>

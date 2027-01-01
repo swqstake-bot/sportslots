@@ -21,25 +21,10 @@ const BUILTIN_NO_EXTRA_BET = new Set([
 ])
 
 /**
- * @returns {Set<string>} Slugs von Slots, die kein ExtraBet unterstützen
- */
-export function loadNoExtraBetSlots() {
-  return new Set()
-}
-
-/**
  * @param {string} slug
  * @returns {boolean}
  */
 export function isSlotNoExtraBet(slug) {
   const s = slug || ''
   return BUILTIN_NO_EXTRA_BET.has(s)
-}
-
-/**
- * Slot als „kein ExtraBet“ merken.
- * @param {string} slug
- */
-export function addSlotNoExtraBet(slug) {
-  return
 }

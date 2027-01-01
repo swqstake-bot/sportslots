@@ -3,6 +3,9 @@
  * whether the background auto-cashout should cash it out.
  */
 
+import { getT } from '../i18n/useT';
+import { formatTimes, formatUsd } from '../components/Pult/pultFormat';
+
 export type AutoCashoutMode = 'usd' | 'multiple';
 
 export interface AutoCashoutRule {
@@ -60,10 +63,12 @@ export function meetsFairFilter(pctOfFair: number | null, rule: Pick<AutoCashout
   return pctOfFair != null && pctOfFair >= min;
 }
 
-/** Short German-free label used in the UI and toasts. */
+/** Kurztext für Meldungen */
 export function describeRule(rule: AutoCashoutRule): string {
-  const target = rule.mode === 'multiple' ? `≥ ${rule.targetMultiple}× stake` : `≥ $${rule.targetUsd}`;
-  const legs = rule.maxOpenLegs > 0 ? `, ≤ ${rule.maxOpenLegs} open leg${rule.maxOpenLegs === 1 ? '' : 's'}` : '';
-  const fair = Number(rule.minFairPct) > 0 ? `, offer ≥ ${rule.minFairPct}% of fair` : '';
-  return `${target}${legs}${fair}`;
+  const t = getT();
+  return [
+    rule.mode === 'multiple' ? t(`ab ${formatTimes(rule.targetMultiple)} Einsatz`, `from ${formatTimes(rule.targetMultiple)} stake`) : t(`ab ${formatUsd(rule.targetUsd)}`, `from ${formatUsd(rule.targetUsd)}`),
+    rule.maxOpenLegs > 0 && t(`höchstens ${rule.maxOpenLegs} offene Tipps`, `at most ${rule.maxOpenLegs} open legs`),
+    Number(rule.minFairPct) > 0 && t(`mindestens ${rule.minFairPct} % des fairen Werts`, `at least ${rule.minFairPct}% of fair value`),
+  ].filter(Boolean).join(', ');
 }

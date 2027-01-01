@@ -1,7 +1,10 @@
 import { useEffect, useRef } from 'react'
 import { StakeApi } from '../api/client'
+import { getT } from '../i18n/useT'
+import { formatTimes, formatUsd } from '../components/Pult/pultFormat'
 import { Queries } from '../api/queries'
 import { fetchCurrencyRates } from '../components/Casino/api/stakeChallenges'
+import { hasMarketRates } from '../components/Casino/utils/currencyRates'
 import { placeSportBetWithPolicy } from '../services/sportsRuntime'
 import { useCopyBetStore, type CopyFeedRow } from '../store/copyBetStore'
 import { useUserStore } from '../store/userStore'
@@ -59,25 +62,44 @@ export function useCopyBetEngine() {
     const signal = { cancelled: false }
 
     void (async () => {
+      const t = getT()
       const store = useCopyBetStore.getState()
       store.resetCounters()
-      store.addLog('Copy feed started', 'info')
+      store.addLog(t('Kopieren gestartet', 'Copy started'), 'info')
+      const copied = new Set<string>()
       const seen = new Set<string>()
+      const before = new Set<string>()
       const placedSlips = new Set<string>()
-      let primed = false
+      // Je Liste: erst wenn eine Liste wirklich da war, gilt alles Spätere als neu. Sonst würde nach einer
+      // leeren ersten Antwort der ganze Bestand kopiert.
+      const primed = new Set<string>()
+      let primedLogged = false
       let rates: Record<string, number> = {}
       let lastRateAt = 0
+      let rateWarned = false
       const refreshRates = async () => {
         try {
-          rates = (await fetchCurrencyRates('')) ?? rates
-          lastRateAt = Date.now()
+          const fresh = await fetchCurrencyRates('')
+          // Ohne Verbindung kommen nur die festen 1:1-Kurse: alte Kurse behalten und bald erneut fragen.
+          if (hasMarketRates(fresh)) {
+            rates = fresh
+            lastRateAt = Date.now()
+            return
+          }
+          if (!Object.keys(rates).length) rates = fresh ?? {}
         } catch {
-          if (!lastRateAt) store.addLog('FX rates missing — USDT/USDC treated 1:1', 'warning')
+          /* nächster Durchlauf versucht es erneut */
+        }
+        if (!rateWarned) {
+          rateWarned = true
+          store.addLog(t('Noch keine Kurse. Wetten in anderen Währungen werden solange ausgelassen.', 'No rates yet. Bets in other currencies are skipped until then.'), 'warning')
         }
       }
       await refreshRates()
 
-      while (runningRef.current && useCopyBetStore.getState().isRunning) {
+      // signal gehört zu diesem Lauf: nach Stop und sofortigem Start liefe sonst der alte Lauf weiter mit.
+      const active = () => !signal.cancelled && runningRef.current && useCopyBetStore.getState().isRunning
+      while (active()) {
         const { settings } = useCopyBetStore.getState()
         if (Date.now() - lastRateAt > 10 * 60 * 1000) await refreshRates()
         const ownName = useUserStore.getState().user?.name || ''
@@ -89,11 +111,16 @@ export function useCopyBetEngine() {
         try {
           for (const feed of feeds) {
             const rows = await fetchBoard(feed, 40)
+            const isPrimed = primed.has(feed) || !settings.ignoreExistingOnStart
             for (const row of rows) {
+              if (!active()) break
               const parsed = parseSportBet(row)
               if (!parsed) continue
               const stakeUsd = currencyToUsd(parsed.amount, parsed.currency, rates)
-              const skip = matchCopyFilters(parsed, settings, stakeUsd, ownName)
+              const skip =
+                stakeUsd == null
+                  ? t(`kein Kurs für ${parsed.currency.toUpperCase()}`, `no rate for ${parsed.currency.toUpperCase()}`)
+                  : matchCopyFilters(parsed, settings, stakeUsd, ownName)
               const previewId = parsed.iid || parsed.id
               if (previewId && previewSeen.has(previewId)) continue
               if (previewId) previewSeen.add(previewId)
@@ -103,19 +130,21 @@ export function useCopyBetEngine() {
                 user: parsed.hidden ? 'Hidden' : parsed.user || '—',
                 hidden: parsed.hidden,
                 odds: parsed.odds,
-                stakeUsd,
+                stakeUsd: stakeUsd ?? 0,
                 currency: parsed.currency,
                 amount: parsed.amount,
                 legs: parsed.legs,
                 sport: parsed.sport,
                 event: parsed.event,
                 matched: !skip,
-                skipReason: skip || undefined,
+                skipReason: skip || (!isPrimed || before.has(previewId) ? t('war schon vor dem Start da', 'was there before the start') : undefined),
+                copied: copied.has(previewId),
               })
               const dedupe = parsed.iid || parsed.id
               if (!dedupe) continue
 
-              if (!primed && settings.ignoreExistingOnStart) {
+              if (!isPrimed) {
+                before.add(dedupe)
                 seen.add(dedupe)
                 continue
               }
@@ -127,27 +156,33 @@ export function useCopyBetEngine() {
                 for (const k of drop) seen.delete(k)
               }
               newCount += 1
-              if (skip) continue
+              if (skip || stakeUsd == null) continue
               const key = slipKey(parsed.outcomeIds)
               if (placedSlips.has(key)) {
-                useCopyBetStore.getState().addLog(`Skip duplicate slip ${parsed.event.slice(0, 48)}`, 'info')
+                useCopyBetStore.getState().addLog(t(`Schon kopiert: ${parsed.event.slice(0, 48)}`, `Already copied: ${parsed.event.slice(0, 48)}`), 'info')
                 continue
               }
               const copyUsd = resolveCopyStakeUsd(settings, stakeUsd)
               const cryptoAmount = usdToCurrency(copyUsd, settings.currency, rates)
+              if (cryptoAmount == null) {
+                useCopyBetStore.getState().addLog(
+                  t(`Ausgelassen: kein Kurs für ${settings.currency.toUpperCase()}`, `Skipped: no rate for ${settings.currency.toUpperCase()}`),
+                  'warning'
+                )
+                continue
+              }
               if (settings.scanOnly) {
                 useCopyBetStore.getState().addLog(
-                  `Scan hit ${parsed.user} ${parsed.odds.toFixed(2)}× $${stakeUsd.toFixed(0)} ${parsed.event.slice(0, 72)}`,
+                  `${t('Passt', 'Matches')}: ${parsed.user}, ${formatTimes(parsed.odds)}, ${formatUsd(stakeUsd)}, ${parsed.event.slice(0, 72)}`,
                   'info'
                 )
-                preview[preview.length - 1] = { ...preview[preview.length - 1], copied: true }
                 continue
               }
               const invested = useCopyBetStore.getState().investedUsd
               const cap = Number(settings.maxInvestUsd) || 0
               if (cap > 0 && invested + copyUsd > cap) {
                 useCopyBetStore.getState().addLog(
-                  `Max invest $${cap} reached ($${invested.toFixed(2)} + $${copyUsd.toFixed(2)}) — stopping`,
+                  t(`Einsatz je Sitzung ausgeschöpft: ${formatUsd(invested)} von ${formatUsd(cap)}. Kopieren stoppt.`, `Stake per session used up: ${formatUsd(invested)} of ${formatUsd(cap)}. Copy stops.`),
                   'warning'
                 )
                 useCopyBetStore.getState().stop()
@@ -156,15 +191,13 @@ export function useCopyBetEngine() {
               const balance = useUserStore.getState().balances[settings.currency] ?? 0
               if (balance < cryptoAmount) {
                 useCopyBetStore.getState().addLog(
-                  `Skip ${parsed.user}: balance ${balance.toFixed(4)} ${settings.currency} < ${cryptoAmount.toFixed(4)}`,
+                  t(`Das Guthaben in ${settings.currency.toUpperCase()} reicht nicht für ${formatUsd(copyUsd)}.`, `The balance in ${settings.currency.toUpperCase()} does not cover ${formatUsd(copyUsd)}.`),
                   'warning'
                 )
                 continue
               }
-              useCopyBetStore.getState().addLog(
-                `Copy ${parsed.user} ${parsed.odds.toFixed(2)}× ${parsed.legs} legs $${stakeUsd.toFixed(0)} → $${copyUsd.toFixed(2)} ${parsed.event.slice(0, 72)}`,
-                'info'
-              )
+              // Während der Prüfung kann „Stoppen“ gedrückt worden sein.
+              if (!active()) break
               try {
                 const placed = await placeSportBetWithPolicy(
                   {
@@ -176,8 +209,9 @@ export function useCopyBetEngine() {
                   },
                   { maxAttempts: 2 }
                 )
-                if (!placed.bet) throw new Error('No bet returned')
+                if (!placed.bet) throw new Error(t('Stake hat die Wette nicht angenommen.', 'Stake did not accept the bet.'))
                 placedSlips.add(key)
+                if (previewId) copied.add(previewId)
                 const placedId = String(placed.bet?.id || '')
                 if (placedId) {
                   const sportSlugs = [
@@ -203,26 +237,27 @@ export function useCopyBetEngine() {
                   })
                 }
                 useCopyBetStore.getState().bumpCopied(copyUsd)
-                useCopyBetStore.getState().addLog(`Placed ${parsed.odds.toFixed(2)}× ${parsed.event.slice(0, 64)}`, 'success')
+                useCopyBetStore.getState().addLog(`${t('Kopiert', 'Copied')}: ${parsed.user || t('versteckter Spieler', 'hidden player')}, ${formatTimes(parsed.odds)}, ${t('Einsatz', 'stake')} ${formatUsd(copyUsd)}, ${parsed.event.slice(0, 72)}`, 'success')
                 preview[preview.length - 1] = { ...preview[preview.length - 1], copied: true }
                 const after = useCopyBetStore.getState().investedUsd
                 if (cap > 0 && after >= cap) {
-                  useCopyBetStore.getState().addLog(`Max invest $${cap} reached — stopping`, 'warning')
+                  useCopyBetStore.getState().addLog(t(`Einsatz je Sitzung ausgeschöpft: ${formatUsd(after)} von ${formatUsd(cap)}. Kopieren stoppt.`, `Stake per session used up: ${formatUsd(after)} of ${formatUsd(cap)}. Copy stops.`), 'warning')
                   useCopyBetStore.getState().stop()
                   break
                 }
                 await sleep(COPY_PLACE_DELAY_MS, signal)
               } catch (err: unknown) {
                 const msg = err instanceof Error ? err.message : String(err)
-                useCopyBetStore.getState().addLog(`Place failed: ${msg.slice(0, 160)}`, 'error')
+                useCopyBetStore.getState().addLog(`${t('Nicht kopiert', 'Not copied')}: ${msg.slice(0, 200)}`, 'error')
               }
             }
-            if (!useCopyBetStore.getState().isRunning) break
+            if (!active()) break
+            if (rows.length > 0) primed.add(feed)
           }
-          if (!primed && settings.ignoreExistingOnStart) {
-            primed = true
+          if (!primedLogged && settings.ignoreExistingOnStart && primed.size === feeds.length) {
+            primedLogged = true
             useCopyBetStore.getState().addLog(
-              `Primed ${seen.size} board bets — copying only new slips after this`,
+              t(`${seen.size} Wetten standen schon da. Kopiert wird nur, was ab jetzt dazukommt.`, `${seen.size} bets were already there. Only new ones are copied from now on.`),
               'info'
             )
           }
@@ -230,12 +265,12 @@ export function useCopyBetEngine() {
           useCopyBetStore.getState().setLastFeed(preview)
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err)
-          useCopyBetStore.getState().addLog(`Feed error: ${msg.slice(0, 160)}`, 'error')
+          useCopyBetStore.getState().addLog(`${t('Liste nicht geladen', 'List not loaded')}: ${msg.slice(0, 160)}`, 'error')
         }
         const wait = Math.max(1200, Number(useCopyBetStore.getState().settings.pollMs) || 2500)
-        if (useCopyBetStore.getState().isRunning) await sleep(wait, signal)
+        if (active()) await sleep(wait, signal)
       }
-      useCopyBetStore.getState().addLog('Copy feed stopped', 'info')
+      useCopyBetStore.getState().addLog(t('Kopieren gestoppt', 'Copy stopped'), 'info')
     })()
 
     return () => {

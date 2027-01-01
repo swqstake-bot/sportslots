@@ -1,3 +1,4 @@
+import { getT } from '../i18n/useT';
 /** Local-calendar kickoff window for Sports Autobet (Only today / until date). */
 
 export function endOfLocalDayMs(year: number, monthIndex: number, day: number): number {
@@ -56,8 +57,8 @@ export function fixturePassesKickoffWindow(
 export function formatKickoffWindowLog(
   settings: { onlyToday?: boolean; maxKickoffDate?: string }
 ): string | null {
-  if (settings.onlyToday) return 'Kickoff: only today (local)';
+  if (settings.onlyToday) return getT()('nur heute', 'only today');
   const raw = String(settings.maxKickoffDate || '').trim();
   if (!raw || !parseLocalDateYmd(raw)) return null;
-  return `Kickoff: until ${raw} (local)`;
+  return getT()(`Anstoß bis ${raw}`, `kickoff until ${raw}`);
 }

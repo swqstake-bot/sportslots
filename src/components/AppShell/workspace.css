@@ -26,8 +26,6 @@
 .workspace-page[hidden], .workspace-app [hidden] { display: none !important; }
 .workspace-page .casino-root { min-height: 0; flex: 1; }
 .workspace-page-sports { overflow: hidden; }
-.workspace-page-sports .sports-bot-main { min-height: 0; height: 100%; }
-.workspace-page .logger-root { padding: var(--workspace-space); }
 .workspace-app button { cursor: pointer; }
 .workspace-app button:disabled { cursor: not-allowed; }
 .workspace-app :is(button,a,input,select,summary,textarea):focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; box-shadow: none; }
@@ -122,7 +120,6 @@
 .workspace-overview-intro p,.workspace-page-intro p { color: var(--app-text-muted); font-size: 14px; }
 .workspace-overview-summary { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.2fr); gap: 32px; margin-bottom: 40px; }
 .workspace-overview-account,.workspace-overview-status { min-width: 0; padding-top: 20px; border-top: 1px solid var(--app-border); }
-.workspace-overview-account-name { font-size: 19px; margin: 20px 0 16px; font-weight: 550; }
 .workspace-overview-balance { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 22px 0 20px; }
 .workspace-overview-balance>div { display: flex; flex-direction: column; gap: 3px; }
 .workspace-overview-balance>div>span { font-size: 12px; color: var(--app-text-muted); }
@@ -144,12 +141,6 @@
 .workspace-overview-link strong { font-size: 14px; font-weight: 550; }
 .workspace-overview-link span span { font-size: 12px; color: var(--app-text-muted); }
 .workspace-overview-arrow { color: var(--app-text-muted); }
-.workspace-overview-note { display: flex; gap: 15px; align-items: center; flex-wrap: wrap; padding: 22px; margin-top: 32px; background: var(--app-bg-card); border-radius: 7px; }
-.workspace-overview-note>svg { color: var(--app-text-muted); flex-shrink: 0; }
-.workspace-overview-note p { display: flex; flex: 1; min-width: 220px; flex-direction: column; gap: 4px; }
-.workspace-overview-note strong { font-size: 13px; font-weight: 550; }
-.workspace-overview-note p span { color: var(--app-text-muted); font-size: 12px; }
-.workspace-overview-note button { background: transparent; color: var(--app-accent); border: 0; font-size: 12px; padding: 8px 0; }
 
 .workspace-settings { max-width: 1200px; }
 .workspace-settings-section { display: grid; grid-template-columns: minmax(190px,.8fr) minmax(0,1.7fr); gap: 48px; padding: 28px 0; border-top: 1px solid var(--app-border); }
@@ -176,10 +167,6 @@
 
 .workspace-app[data-density='compact'] .workspace-header { min-height: 66px; padding-block: 9px; }
 .workspace-app[data-density='compact'] .workspace-sidebar-brand { min-height: 66px; }
-.workspace-app[data-density='compact'] .sports-workbench { padding: 18px; gap: 22px; }
-.workspace-app[data-density='compact'] .sports-config-section { padding-block: 12px; }
-.workspace-app[data-density='compact'] .sports-workbench .copy-feed-field input,
-.workspace-app[data-density='compact'] .sports-workbench .copy-feed-field select { min-height: 34px; padding-block: 7px; }
 
 @media (max-width: 1200px) {
   .workspace-connection-label { display: none; }

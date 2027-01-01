@@ -3,7 +3,9 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useWorkspaceSessionStatus } from '../../../../../hooks/useWorkspaceSessionStatus'
-import { Button } from '../../ui/Button'
+import { useRunControl } from '../../../../../engine/runControls'
+import { Fact, Num, Row } from '../../../../Pult/kit'
+import { formatClock, formatCount, formatFine } from '../../../../Pult/pultFormat'
 import { useStakeSiteStore } from '../../../../../store/stakeSiteStore'
 import { useUserStore } from '../../../../../store/userStore'
 import {
@@ -12,30 +14,26 @@ import {
   type AutoWagerGcPhase,
   type AutoWagerGcStats,
 } from './runAutoWagerGc'
+import { getT, useT } from '../../../../../i18n/useT'
 
 function formatPhase(phase: AutoWagerGcPhase, detail?: string): string {
-  const base =
-    phase === 'idle'
-      ? 'Idle'
-      : phase === 'meta'
-        ? 'Meta / balance'
-        : phase === 'turnstile'
-          ? 'Turnstile'
-          : phase === 'claim'
-            ? 'Claiming'
-            : phase === 'wager'
-              ? 'Wagering'
-              : phase === 'cooldown'
-                ? 'Waiting'
-                : phase === 'error'
-                  ? 'Error'
-                  : phase === 'stopped'
-                    ? 'Stopped'
-                    : phase
-  return detail ? `${base} — ${detail}` : base
+  const t = getT()
+  const names: Partial<Record<AutoWagerGcPhase, string>> = {
+    idle: t('Bereit', 'Ready'),
+    meta: t('Guthaben wird geladen', 'Loading balance'),
+    turnstile: t('Sicherheitsprüfung', 'Security check'),
+    claim: t('Holt GC ab', 'Claiming GC'),
+    wager: t('Spielt', 'Playing'),
+    cooldown: t('Wartet', 'Waiting'),
+    error: t('Fehler', 'Error'),
+    stopped: t('Gestoppt', 'Stopped'),
+  }
+  const base = names[phase] ?? phase
+  return detail ? `${base}, ${detail}` : base
 }
 
 export default function AutoWagerGcPanel() {
+  const t = useT()
   const preferredSite = useStakeSiteStore((s) => s.preferredSite)
   const gold = useUserStore((s) => Number(s.balances.gold ?? 0) || 0)
   const [betGold, setBetGold] = useState(String(AUTO_WAGER_GC_DEFAULTS.betGold))
@@ -63,7 +61,7 @@ export default function AutoWagerGcPanel() {
   }, [])
 
   const addLog = useCallback((msg: string) => {
-    setLogLines((prev) => [`[${new Date().toLocaleTimeString()}] ${msg}`, ...prev].slice(0, 80))
+    setLogLines((prev) => [`[${formatClock()}] ${msg}`, ...prev].slice(0, 80))
   }, [])
 
   const stop = useCallback(() => {
@@ -71,11 +69,12 @@ export default function AutoWagerGcPanel() {
     setRunning(false)
     setPhase('stopped')
   }, [])
+  useRunControl('originals-gc-wager', stop)
 
   const start = useCallback(async () => {
     if (running) return
     if (preferredSite !== 'eu') {
-      setError('Auto Wager GC is Stake.eu only — switch site to EU')
+      setError(getT()('Auto Wager GC gibt es nur auf Stake.eu. Stell unten links auf Stake.eu um.', 'Auto Wager GC is only available on Stake.eu. Switch the site first.'))
       return
     }
     setError('')
@@ -104,7 +103,7 @@ export default function AutoWagerGcPanel() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setError(msg)
-      addLog(`Fatal: ${msg}`)
+      addLog(getT()(`Abgebrochen: ${msg}`, `Aborted: ${msg}`))
       setPhase('error')
     } finally {
       setRunning(false)
@@ -114,119 +113,33 @@ export default function AutoWagerGcPanel() {
 
   if (preferredSite !== 'eu') return null
 
-  const inputCls =
-    'w-full rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1.5 text-sm text-[var(--text)]'
-  const labelCls = 'mb-1 block text-xs text-[var(--text-muted)]'
+  const num = (value: string, set: (next: string) => void) => [Number(value) || 0, (next: number) => set(String(next))] as const
 
   return (
-    <div className="casino-card originals-automatic-card" style={{ marginTop: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-        <div>
-          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>Auto Wager GC</h3>
-          <p style={{ margin: '4px 0 0', fontSize: 12, opacity: 0.75 }}>
-            Dice until gold &lt; 10 → claim top-up (1000 GC) → repeat. Claim wait from server/meta
-            (not a fixed cooldown).
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          {!running ? (
-            <Button type="button" variant="primary" size="sm" onClick={() => void start()}>
-              Start
-            </Button>
-          ) : (
-            <Button type="button" variant="danger" size="sm" onClick={stop}>
-              Stop
-            </Button>
-          )}
-        </div>
+    <details className="kit kit-panel kit-fold" open={running || undefined}>
+      <summary>Auto Wager GC</summary>
+      <p className="kit-note">{t('Spielt Dice, bis weniger als 10 GC übrig sind, holt dann 1.000 GC nach und macht weiter. Die Wartezeit gibt Stake vor.', 'Plays Dice until fewer than 10 GC are left, claims 1,000 GC and continues. Stake sets the waiting time.')}</p>
+      {error && <p className="kit-alert" role="alert">{error}</p>}
+      <div className="kit-bar">
+        <Row label={t('Einsatz', 'Stake')} unit="GC"><Num of={num(betGold, setBetGold)} min={1} decimals label={t('Einsatz in GC', 'Stake in GC')} disabled={running} /></Row>
+        <Row label={t('Multiplikator', 'Multiplier')} unit="×"><Num of={num(targetMultiplier, setTargetMultiplier)} min={1.0102} max={2} decimals label={t('Multiplikator', 'Multiplier')} disabled={running} /></Row>
+        <Row label={t('Abstand', 'Interval')} unit="ms"><Num of={num(paceMs, setPaceMs)} min={50} step={25} label={t('Abstand (ms)', 'Interval (ms)')} disabled={running} /></Row>
+        {running
+          ? <button type="button" className="pult-btn is-hot" onClick={stop}>{t('Stoppen', 'Stop')}</button>
+          : <button type="button" className="pult-btn is-primary" onClick={() => void start()}>{t('Starten', 'Start')}</button>}
       </div>
-
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))',
-          gap: 10,
-          marginTop: 12,
-        }}
-      >
-        <label>
-          <span className={labelCls}>Bet (GC)</span>
-          <input
-            className={inputCls}
-            type="number"
-            min={1}
-            step={1}
-            disabled={running}
-            value={betGold}
-            onChange={(e) => setBetGold(e.target.value)}
-          />
-        </label>
-        <label>
-          <span className={labelCls}>Multi</span>
-          <input
-            className={inputCls}
-            type="number"
-            min={1.0102}
-            max={2}
-            step={0.001}
-            disabled={running}
-            value={targetMultiplier}
-            onChange={(e) => setTargetMultiplier(e.target.value)}
-          />
-        </label>
-        <label>
-          <span className={labelCls}>Pace (ms)</span>
-          <input
-            className={inputCls}
-            type="number"
-            min={50}
-            step={25}
-            disabled={running}
-            value={paceMs}
-            onChange={(e) => setPaceMs(e.target.value)}
-          />
-        </label>
-      </div>
-
-      <div style={{ marginTop: 12, fontSize: 12, display: 'flex', flexWrap: 'wrap', gap: '8px 16px' }}>
-        <span>
-          Status: <strong>{formatPhase(phase, phaseDetail)}</strong>
-        </span>
-        <span>Gold: {gold.toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+      <dl className="kit-facts">
+        <Fact label="Status">{formatPhase(phase, phaseDetail)}</Fact>
+        <Fact label={t('Guthaben', 'Balance')}>{formatFine(gold)} GC</Fact>
         {stats && (
           <>
-            <span>Claims: {stats.claims}</span>
-            <span>Spins: {stats.spins}</span>
-            <span>
-              Wagered:{' '}
-              {(stats.wageredGold ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} GC
-            </span>
-            <span>Claimed: {stats.claimedGold.toLocaleString('en-US')} GC</span>
+            <Fact label="Spins">{stats.spins}</Fact>
+            <Fact label={t('Umsatz', 'Wagered')}>{formatFine(stats.wageredGold ?? 0)} GC</Fact>
+            <Fact label={t('Abgeholt', 'Claimed')}>{formatCount(stats.claimedGold)} GC</Fact>
           </>
         )}
-      </div>
-
-      {error && (
-        <p style={{ marginTop: 8, fontSize: 12, color: 'var(--danger, #f87171)' }}>{error}</p>
-      )}
-
-      {logLines.length > 0 && (
-        <pre
-          style={{
-            marginTop: 10,
-            maxHeight: 140,
-            overflow: 'auto',
-            fontSize: 11,
-            lineHeight: 1.4,
-            opacity: 0.85,
-            whiteSpace: 'pre-wrap',
-            marginBottom: 0,
-          }}
-        >
-          {logLines.join('\n')}
-        </pre>
-      )}
-    </div>
+      </dl>
+      {logLines.length > 0 && <pre className="kit-log kit-scroll">{logLines.join('\n')}</pre>}
+    </details>
   )
 }
-

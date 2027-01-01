@@ -31,10 +31,11 @@ import {
   placeUnsupportedOriginalsBet,
 } from '../../../api/stakeOriginalsBets'
 import { playBlackjackScriptRound } from '../blackjack/blackjackScriptRound'
-import { eggLevelsToApi, normalizeEggLevels } from '../games/DragonTowerEggGrid'
+import { eggLevelsToApi, normalizeEggLevels } from '../games/dragonTower'
 import { clampLimboMultiplier } from '../games/targetMath'
 import { kenoBoardPool, normalizeKenoPicks, kenoPicksFromApi, KENO_PICK_MAX } from '../keno/kenoNumbers'
 import type { OriginalsBetApiRow } from './originalsRoundResult'
+import { getT } from '../../../../../i18n/useT'
 
 const GRID_SIZE = 25
 
@@ -453,6 +454,6 @@ export async function placeOriginalsBet(
     await placeUnsupportedOriginalsBet(g)
   }
 
-  onLog?.(`Game not implemented: ${g}`)
+  onLog?.(getT()(`${g} kann der Bot noch nicht spielen.`, `The bot cannot play ${g} yet.`))
   throw new Error(`Game not implemented: ${g}`)
 }

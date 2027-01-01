@@ -7,14 +7,6 @@ import { useInAppNotificationStore } from '../../../store/inAppNotificationStore
 const PERMISSION_KEY = 'slotbot_notifications_enabled'
 
 /**
- * @returns {'default'|'granted'|'denied'}
- */
-export function getNotificationPermission() {
-  if (!('Notification' in window)) return 'denied'
-  return Notification.permission
-}
-
-/**
  * Fordert Benachrichtigungs-Berechtigung an.
  * @returns {Promise<boolean>} true wenn erteilt
  */
@@ -32,13 +24,6 @@ export async function requestNotificationPermission() {
     return true
   }
   return false
-}
-
-/**
- * @returns {boolean}
- */
-export function hasNotificationPermission() {
-  return getNotificationPermission() === 'granted'
 }
 
 /**

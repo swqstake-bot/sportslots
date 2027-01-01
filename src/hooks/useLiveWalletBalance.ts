@@ -63,18 +63,3 @@ export function useLiveWalletBalance(
     isLive: lastLiveAt != null && (lastPollAt == null || lastLiveAt >= lastPollAt - 1000),
   }
 }
-
-/** Start shared wallet sync without binding to a currency (e.g. WalletView, SlotControl). */
-export function useWalletBalanceSync(options: Omit<UseLiveWalletBalanceOptions, 'syncOnly'> = {}) {
-  const { accessToken, poll = true, live = true } = options
-  const [syncSnap, setSyncSnap] = useState<SyncSnapshot>(() => ({
-    usdRates: {},
-    lastPollAt: null,
-    lastLiveAt: null,
-  }))
-
-  useEffect(() => subscribeWalletBalanceSync(setSyncSnap), [])
-  useEffect(() => acquireWalletBalanceSync({ accessToken, poll, live }), [accessToken, poll, live])
-
-  return syncSnap
-}

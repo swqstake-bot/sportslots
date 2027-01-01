@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { getT } from '../i18n/useT';
 import { StakeApi } from '../api/client';
 import { Queries } from '../api/queries';
 import { useStakeSiteStore } from './stakeSiteStore';
@@ -125,8 +126,8 @@ async function refresh(sync: Sync) {
     sync.fetching = false;
     if (isCurrent(sync)) {
       sync.recent = fetchError ? new Map([...sync.recent, ...recent]) : recent;
-      const error = archiveError ? 'Some saved wins could not be loaded or saved. Try refreshing.'
-        : fetchError ? 'Could not refresh finished bets. Showing saved and previously loaded slips.' : null;
+      const error = archiveError ? getT()('Einige gesicherte Gewinne ließen sich nicht laden oder sichern. Lade neu.', 'Some saved wins could not be loaded or saved. Try reloading.')
+        : fetchError ? getT()('Fertige Scheine nicht geladen. Du siehst den letzten Stand.', 'Settled slips not loaded. You see the last state.') : null;
       publish(sync, false, error);
     }
   }

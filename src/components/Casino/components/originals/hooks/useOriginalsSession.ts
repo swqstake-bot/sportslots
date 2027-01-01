@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchCurrencyRates } from '../../../api/stakeChallenges'
 import { useCasinoBetListReset } from '../../../utils/casinoBetSession'
+import { hasStakeRate, missingRateMessage } from '../../../../../utils/stakeRate'
+import { addToSeries, emptySeries, type Series } from '../../../../../utils/series'
+import { formatClock } from '../../../../Pult/pultFormat'
+import { getT } from '../../../../../i18n/useT'
 import { runOriginalsSession } from '../engine/runOriginalsSession'
 import { createSignal, type SessionSignal } from '../engine/sessionSignal'
 import type { OriginalsWorkbenchOptions } from '../schema/workbenchOptions'
@@ -42,22 +46,6 @@ export type OriginalsBetRow = {
 /** Cooldown in ms after stop before Start is re-enabled. */
 const START_COOLDOWN_MS = 2000
 
-function upsertSessionChartPoint(
-  prev: { index: number; profit: number }[],
-  betIndex: number,
-  profit: number
-): { index: number; profit: number }[] {
-  const next = prev.length ? [...prev] : [{ index: 0, profit: 0 }]
-  if (next[0]?.index !== 0) next.unshift({ index: 0, profit: 0 })
-  const idx = Math.max(0, betIndex)
-  const existing = next.findIndex((p) => p.index === idx)
-  const point = { index: idx, profit }
-  if (existing >= 0) next[existing] = point
-  else next.push(point)
-  next.sort((a, b) => a.index - b.index)
-  return next
-}
-
 function playBetSound(kind: 'win' | 'loss') {
   try {
     const ctx = new AudioContext()
@@ -82,11 +70,12 @@ export function useOriginalsSession(accessToken?: string, wbSettings?: Workbench
   const [logLines, setLogLines] = useState<string[]>([])
   const [betList, setBetList] = useState<OriginalsBetRow[]>([])
   const [stats, setStats] = useState<ScriptSessionStats | null>(null)
-  const [chartData, setChartData] = useState<{ index: number; profit: number }[]>([])
-  const [chartSessionKey, setChartSessionKey] = useState(0)
+  const [chart, setChart] = useState<Series>(emptySeries)
   const signalRef = useRef<SessionSignal>(createSignal())
   const settingsRef = useRef(wbSettings)
-  const betListRef = useRef(betList)
+  /** Stand des Laufs. Die Anzeige bekommt ihn höchstens fünfmal pro Sekunde, nicht nach jedem Einsatz. */
+  const liveRef = useRef<{ bets: OriginalsBetRow[]; chart: Series; stats: ScriptSessionStats | null }>({ bets: [], chart: emptySeries(), stats: null })
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const betIndexOffsetRef = useRef(0)
   const cooldownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
@@ -94,13 +83,22 @@ export function useOriginalsSession(accessToken?: string, wbSettings?: Workbench
     settingsRef.current = wbSettings
   }, [wbSettings])
 
-  useEffect(() => {
-    betListRef.current = betList
-  }, [betList])
+  const flush = useCallback(() => {
+    if (flushTimerRef.current) clearTimeout(flushTimerRef.current)
+    flushTimerRef.current = null
+    setBetList(liveRef.current.bets)
+    setChart(liveRef.current.chart)
+    setStats(liveRef.current.stats)
+  }, [])
+  const publish = useCallback((next: Partial<typeof liveRef.current>, now = false) => {
+    liveRef.current = { ...liveRef.current, ...next }
+    if (now) flush()
+    else flushTimerRef.current ??= setTimeout(flush, 200)
+  }, [flush])
 
   const addLog = useCallback((msg: string) => {
     // Newest first (packs hunt / general session log)
-    setLogLines((prev) => [`[${new Date().toLocaleTimeString()}] ${msg}`, ...prev].slice(0, 200))
+    setLogLines((prev) => [`[${formatClock()}] ${msg}`, ...prev].slice(0, 200))
   }, [])
 
   const startCooldown = useCallback(() => {
@@ -122,7 +120,10 @@ export function useOriginalsSession(accessToken?: string, wbSettings?: Workbench
 
   useEffect(() => {
     return () => {
+      // Spielansicht geschlossen: der Lauf endet mit, sonst spielt er unsichtbar weiter.
+      signalRef.current.cancelled = true
       if (cooldownTimerRef.current) clearInterval(cooldownTimerRef.current)
+      if (flushTimerRef.current) clearTimeout(flushTimerRef.current)
     }
   }, [])
 
@@ -130,19 +131,14 @@ export function useOriginalsSession(accessToken?: string, wbSettings?: Workbench
     signalRef.current.cancelled = true
     setRunning(false)
     setPaused(false)
-    setBetList([])
-    setChartData([])
-    setStats(null)
+    publish({ bets: [], chart: emptySeries(), stats: null }, true)
     setLogLines([])
-  }, [])
+  }, [publish])
 
   const resetStats = useCallback(() => {
     if (running) return
-    setBetList([])
-    setChartData([])
-    setStats(null)
-    addLog('Statistics cleared.')
-  }, [running, addLog])
+    publish({ bets: [], chart: emptySeries(), stats: null }, true)
+  }, [running, publish])
 
   useCasinoBetListReset(clearSession)
 
@@ -152,58 +148,59 @@ export function useOriginalsSession(accessToken?: string, wbSettings?: Workbench
     setRunning(false)
     setPaused(false)
     startCooldown()
-    addLog('Stopped.')
+    addLog(getT()('Gestoppt.', 'Stopped.'))
   }, [addLog, startCooldown])
 
   const pause = useCallback(() => {
     if (!running) return
     signalRef.current.paused = true
     setPaused(true)
-    addLog('Paused.')
+    addLog(getT()('Pausiert.', 'Paused.'))
   }, [running, addLog])
 
   const resume = useCallback(() => {
     if (!running) return
     signalRef.current.paused = false
     setPaused(false)
-    addLog('Resumed.')
+    addLog(getT()('Geht weiter.', 'Resumed.'))
   }, [running, addLog])
 
   const armStopOnNextWin = useCallback(() => {
     if (!running) return
     signalRef.current.stopOnNextWin = true
-    addLog('Stop-on-next-win armed.')
+    addLog(getT()('Stoppt beim nächsten Gewinn.', 'Stops on the next win.'))
   }, [running, addLog])
 
   const disarmStopOnNextWin = useCallback(() => {
     signalRef.current.stopOnNextWin = false
-    addLog('Stop-on-next-win disarmed.')
+    addLog(getT()('Stoppt nicht mehr beim nächsten Gewinn.', 'No longer stops on the next win.'))
   }, [addLog])
-
-  const startRef = useRef<(options: OriginalsWorkbenchOptions, currency: string) => Promise<void>>(
-    async () => {}
-  )
 
   const start = useCallback(
     async (options: OriginalsWorkbenchOptions, currency: string) => {
       if (running || startCooldownSecs > 0) return
       const sig = createSignal()
       signalRef.current = sig
-      betIndexOffsetRef.current = betListRef.current.reduce(
+      betIndexOffsetRef.current = liveRef.current.bets.reduce(
         (max, row) => Math.max(max, row.betIndex),
         0
       )
-      setChartSessionKey((k) => k + 1)
-      setChartData([{ index: 0, profit: 0 }])
+      publish({ chart: emptySeries() }, true)
       setRunning(true)
       setPaused(false)
 
       let usdRates: Record<string, number> = {}
       try {
         usdRates = (await fetchCurrencyRates(accessToken ?? '')) ?? {}
-        if (Object.keys(usdRates).length > 0) addLog('Exchange rates loaded.')
       } catch {
-        addLog('Exchange rates unavailable — using 1:1 stake units.')
+        /* hasStakeRate entscheidet unten */
+      }
+      // Während des Ladens gestoppt oder neu gestartet: dieser Start gilt nicht mehr.
+      if (sig.cancelled || signalRef.current !== sig) return
+      if (!hasStakeRate(currency, usdRates)) {
+        addLog(missingRateMessage(currency))
+        setRunning(false)
+        return
       }
 
       let token = accessToken
@@ -213,9 +210,10 @@ export function useOriginalsSession(accessToken?: string, wbSettings?: Workbench
         } catch {
           token = undefined
         }
+        if (sig.cancelled || signalRef.current !== sig) return
       }
 
-      addLog(`Starting ${options.game ?? 'dice'} (${currency.toUpperCase()}).`)
+      addLog(getT()(`Gestartet mit ${currency.toUpperCase()}.`, `Started with ${currency.toUpperCase()}.`))
 
       const runOnce = async () => {
         const wb = settingsRef.current
@@ -272,7 +270,7 @@ export function useOriginalsSession(accessToken?: string, wbSettings?: Workbench
                 b2bMulti: win ? Number(r.b2bMulti ?? 0) : 0,
                 win,
                 betId: r.betId ?? null,
-                timestamp: r.timestamp,
+                timestamp: r.timestamp ?? Date.now(),
                 nonce: r.nonce,
                 kenoPicks: r.kenoPicks,
                 kenoDrawn: r.kenoDrawn,
@@ -289,46 +287,28 @@ export function useOriginalsSession(accessToken?: string, wbSettings?: Workbench
                 hiloRank: r.hiloRank,
                 hiloSuit: r.hiloSuit,
               }
-              setBetList((prev) => {
-                const idx = prev.findIndex((b) => b.betIndex === row.betIndex)
-                if (idx >= 0) {
-                  const next = [...prev]
-                  next[idx] = {
-                    ...next[idx],
-                    ...row,
-                    betId: row.betId ?? next[idx].betId,
-                  }
-                  return next
-                }
-                return [row, ...prev].slice(0, 500)
+              const prev = liveRef.current.bets
+              const idx = prev.findIndex((b) => b.betIndex === row.betIndex)
+              publish({
+                bets: idx < 0
+                  ? [row, ...prev].slice(0, 500)
+                  : prev.map((old, i) => (i === idx ? { ...old, ...row, betId: row.betId ?? old.betId } : old)),
               })
             },
-            onStats: (s) => {
-              setStats(s)
-              setChartData((prev) => upsertSessionChartPoint(prev, s.bets + betIndexOffsetRef.current, s.profit))
-            },
+            onStats: (next) => publish({
+              stats: next,
+              chart: addToSeries(liveRef.current.chart, next.profit),
+            }),
             onBetShareId: (betIndex, betId) => {
-              setBetList((prev) => {
-                const idx = prev.findIndex((row) => row.betIndex === betIndex)
-                if (idx < 0) return prev
-                const next = [...prev]
-                next[idx] = { ...next[idx], betId }
-                return next
-              })
+              if (!liveRef.current.bets.some((row) => row.betIndex === betIndex)) return
+              publish({ bets: liveRef.current.bets.map((row) => (row.betIndex === betIndex ? { ...row, betId } : row)) })
             },
             onConditionStop: stop,
             onResetStats: () => {
-              setBetList([])
-              setChartData([])
-              setStats(null)
-              addLog('Stats reset by condition.')
+              publish({ bets: [], chart: emptySeries(), stats: null })
+              addLog(getT()('Statistik durch eine Regel geleert.', 'Statistics cleared by a rule.'))
             },
-            onVaultDeposit: (amount, cur) => {
-              addLog(`Vault: deposited ${amount.toFixed(4)} ${cur.toUpperCase()}`)
-            },
-            onTurboChange: (enabled) => {
-              addLog(`Condition: turbo ${enabled ? 'enabled' : 'disabled'} (settings change requires restart)`)
-            },
+            onVaultDeposit: (usd) => addLog(getT()(`In den Tresor gelegt: ${usd.toFixed(4)} $`, `Moved to the vault: $${usd.toFixed(4)}`)),
           },
           sig,
           usdRates,
@@ -336,37 +316,36 @@ export function useOriginalsSession(accessToken?: string, wbSettings?: Workbench
         )
       }
 
-      await runOnce()
+      try {
+        for (;;) {
+          await runOnce()
+          const wb = settingsRef.current
+          if (sig.cancelled || !wb?.forceRestartBetting) break
+          // Bleibt „läuft“, damit Stoppen auch in der Pause greift und kein zweiter Lauf daneben startet.
+          const delayMs = Math.max(500, (wb.forceRestartDelaySeconds ?? 15) * 1000)
+          addLog(getT()(`Neustart in ${Math.round(delayMs / 1000)} s.`, `Restart in ${Math.round(delayMs / 1000)} s.`))
+          const resumeAt = Date.now() + delayMs
+          while (!sig.cancelled && Date.now() < resumeAt) {
+            await new Promise((resolve) => setTimeout(resolve, 250))
+          }
+          if (sig.cancelled) break
+          betIndexOffsetRef.current = liveRef.current.bets.reduce((max, row) => Math.max(max, row.betIndex), 0)
+          publish({ chart: emptySeries() }, true)
+        }
+      } catch (error) {
+        addLog(`${getT()('Fehler', 'Error')}: ${error instanceof Error ? error.message : String(error)}`)
+      }
 
+      // Nach Stopp und Neustart gehört die Anzeige dem neuen Lauf.
+      if (signalRef.current !== sig) return
       setRunning(false)
       setPaused(false)
+      if (sig.cancelled) return
       startCooldown()
-      addLog('Finished.')
-
-      const wb = settingsRef.current
-      if (wb?.forceRestartBetting && !sig.cancelled) {
-        const delayMs = Math.max(500, (wb.forceRestartDelaySeconds ?? 15) * 1000)
-        addLog(`Force restart in ${Math.round(delayMs / 1000)}s…`)
-        await new Promise<void>((resolve) => {
-          let remaining = delayMs
-          const tick = () => {
-            if (sig.cancelled || remaining <= 0) { resolve(); return }
-            remaining -= 500
-            setTimeout(tick, 500)
-          }
-          tick()
-        })
-        if (!sig.cancelled) {
-          void startRef.current(options, currency)
-        }
-      }
+      addLog(getT()('Fertig.', 'Finished.'))
     },
-    [accessToken, addLog, running, startCooldownSecs, stop, startCooldown]
+    [accessToken, addLog, running, startCooldownSecs, stop, startCooldown, publish]
   )
-
-  useEffect(() => {
-    startRef.current = start
-  }, [start])
 
   return {
     running,
@@ -383,8 +362,7 @@ export function useOriginalsSession(accessToken?: string, wbSettings?: Workbench
     logLines,
     betList,
     stats,
-    chartData,
-    chartSessionKey,
+    chart: chart.values,
     formatDuration: formatScriptSessionDuration,
     emptyStats: emptyScriptSessionStats,
   }

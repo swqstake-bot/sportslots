@@ -2,6 +2,7 @@ import { subscribeToStakeBalance } from '../components/Casino/api/stakeRealtimeF
 import { fetchCurrencyRates } from '../components/Casino/api/stakeChallenges'
 import { useUserStore } from '../store/userStore'
 import { refreshWalletBalances, WALLET_BALANCE_POLL_MS } from '../utils/walletBalance'
+import { createBalancePollGate } from '../utils/balancePollGate'
 
 type StakeBalancePayload = {
   currency?: string
@@ -55,10 +56,14 @@ function startWalletBalanceSync(options: SyncOptions): () => void {
   let pollId: number | undefined
   let ratesId: number | undefined
   let balanceSub: { disconnect?: () => void } | null = null
+  const gate = createBalancePollGate()
 
   const pull = async () => {
     try {
+      const before = JSON.stringify(useUserStore.getState().balances)
+      gate.pollStarted(Date.now())
       await refreshWalletBalances()
+      gate.pollFinished(JSON.stringify(useUserStore.getState().balances) !== before)
       if (!cancelled) patchSnapshot({ lastPollAt: Date.now() })
     } catch {
       /* keep store */
@@ -92,6 +97,7 @@ function startWalletBalanceSync(options: SyncOptions): () => void {
             : Number(payload.amount)
         if (!Number.isFinite(amt)) return
         useUserStore.getState().patchBalance(c, amt)
+        gate.liveEvent()
         patchSnapshot({ lastLiveAt: Date.now() })
       }
       void subscribeToStakeBalance(resolvedToken, onBalanceUpdate).then((s) => {
@@ -109,7 +115,9 @@ function startWalletBalanceSync(options: SyncOptions): () => void {
 
     void pull()
     if (poll) {
-      pollId = window.setInterval(() => void pull(), WALLET_BALANCE_POLL_MS)
+      pollId = window.setInterval(() => {
+        if (gate.shouldPoll(Date.now())) void pull()
+      }, WALLET_BALANCE_POLL_MS)
     }
   }
 
@@ -146,8 +154,4 @@ export function subscribeWalletBalanceSync(fn: (snap: SyncSnapshot) => void): ()
   listeners.add(fn)
   fn(snapshot)
   return () => listeners.delete(fn)
-}
-
-export function getWalletBalanceSyncSnapshot(): SyncSnapshot {
-  return snapshot
 }

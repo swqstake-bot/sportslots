@@ -1,56 +1,45 @@
-import { memo, useMemo, useState } from 'react'
+import { useEffect, useRef } from 'react'
+import { useT } from '../../../../i18n/useT'
 import { useInAppNotificationStore } from '../../../../store/inAppNotificationStore'
+import { formatClock } from '../../../Pult/pultFormat'
 
-export const ChallengeHubNotificationCenter = memo(function ChallengeHubNotificationCenter() {
-  const [open, setOpen] = useState(false)
-  const items = useInAppNotificationStore((s) => s.items)
-  const markRead = useInAppNotificationStore((s) => s.markRead)
-  const markAllRead = useInAppNotificationStore((s) => s.markAllRead)
-  const clear = useInAppNotificationStore((s) => s.clear)
-  const unreadCount = useMemo(() => items.reduce((n, x) => n + (x.read ? 0 : 1), 0), [items])
+/** Meldungen der Bots: fertige Jagden, neue Aktionen, Fehler. Öffnen markiert sie als gelesen. */
+export function ChallengeHubNotificationCenter() {
+  const t = useT()
+  const box = useRef<HTMLDetailsElement>(null)
+  const { items, markAllRead, clear } = useInAppNotificationStore()
+  const unread = items.filter((item) => !item.read).length
+
+  useEffect(() => {
+    const close = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !box.current?.contains(event.target as Node)) box.current?.removeAttribute('open')
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', close)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', close)
+    }
+  }, [])
 
   return (
-    <div className="challenge-hub-inbox">
-      <button
-        type="button"
-        className={`challenge-hub-action challenge-hub-inbox-trigger ${unreadCount > 0 ? 'has-unread' : ''}`.trim()}
-        onClick={() => setOpen((v) => !v)}
-        title="Open notification center"
-      >
-        <span className="challenge-hub-inbox-trigger-label">Inbox</span>
-        {unreadCount > 0 ? <span className="challenge-hub-inbox-trigger-count">{unreadCount}</span> : null}
-      </button>
-      {open && (
-        <div className="challenge-hub-inbox-panel">
-          <div className="challenge-hub-inbox-head">
-            <strong className="text-xs text-[var(--text)]">Notifications</strong>
-            <div className="challenge-hub-inbox-actions">
-              <button type="button" className="challenge-hub-action" onClick={markAllRead}>Read all</button>
-              <button type="button" className="challenge-hub-action" onClick={clear}>Clear</button>
-            </div>
-          </div>
-          <div className="challenge-hub-inbox-list">
-            {items.length === 0 ? (
-              <div className="challenge-hub-inbox-empty">No notifications yet.</div>
-            ) : (
-              items.map((item) => (
-                <button
-                  type="button"
-                  key={item.id}
-                  onClick={() => markRead(item.id)}
-                  className={`challenge-hub-inbox-item ${item.read ? 'is-read' : 'is-unread'}`.trim()}
-                >
-                  <div className="challenge-hub-inbox-item-row">
-                    <span className="challenge-hub-inbox-item-title">{item.title}</span>
-                    <span className="challenge-hub-inbox-item-time">{new Date(item.ts).toLocaleTimeString('de-DE')}</span>
-                  </div>
-                  {item.body ? <div className="challenge-hub-inbox-item-body">{item.body}</div> : null}
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-    </div>
+    <details ref={box} className="kit pult-inbox" onToggle={(event) => { if (!event.currentTarget.open) markAllRead() }}>
+      <summary className="pult-btn is-quiet">{t('Meldungen', 'Messages')}{unread > 0 && <b>{unread}</b>}</summary>
+      <div className="kit-panel">
+        {items.length === 0 ? <p className="kit-note">{t('Keine Meldungen', 'No messages')}</p> : (
+          <>
+            <ul className="kit-scroll">
+              {items.slice(0, 50).map((item) => (
+                <li key={item.id} className={item.read ? undefined : 'is-new'}>
+                  <strong>{item.title}</strong><small>{formatClock(item.ts)}</small>
+                  {item.body && <p>{item.body}</p>}
+                </li>
+              ))}
+            </ul>
+            <button type="button" className="pult-btn is-quiet" onClick={clear}>{t('Alle löschen', 'Delete all')}</button>
+          </>
+        )}
+      </div>
+    </details>
   )
-})
+}

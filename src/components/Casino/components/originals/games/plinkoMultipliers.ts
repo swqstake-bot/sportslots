@@ -136,18 +136,6 @@ export const PLINKO_ALL_TARGETS = Array.from(
 
 
 
-export function plinkoMultipliersFor(rows: number, risk: PlinkoRiskKey): number[] {
-
-  const row = PLINKO_MULTIPLIERS[rows]
-
-  if (!row) return []
-
-  return [...(row[risk] ?? [])]
-
-}
-
-
-
 export function findPlinkoConfigForTarget(target: number): { rows: number; risk: PlinkoRiskKey } | null {
 
   for (const [rowsStr, risks] of Object.entries(PLINKO_MULTIPLIERS)) {

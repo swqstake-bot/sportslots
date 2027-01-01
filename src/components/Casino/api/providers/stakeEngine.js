@@ -99,12 +99,6 @@ export function effectiveSpinMultiplierFromParsed(payoutMultRaw, parsed) {
   return Math.max(fromApi, fromParsed, implied)
 }
 
-function winRawFromPayoutMultiplier(amountApi, payoutMult) {
-  if (payoutMult <= 0 || amountApi <= 0) return 0
-  const mult = resolveStakeEnginePayoutMultiplier(payoutMult)
-  return Math.round(amountApi * mult)
-}
-
 /**
  * Colorful Play / viele RGS: Integer 100–999 ist oft Hundertstel der Multi (113 = 1,13×), nicht 113×.
  * Ohne Abgleich würde resolveStakeEnginePayoutMultiplier(113) → 113× ergeben.
@@ -277,10 +271,6 @@ function isStakeEngineSuperAnteModeName(name) {
  * Ein Modus mit bekannten Kosten darüber ist ein Bonus-Buy und nie Extra Bet.
  */
 const STAKE_ENGINE_EXTRA_BET_MAX_COST = 25
-
-function isStakeEngineAnteModeName(name) {
-  return isStakeEngineBasicAnteModeName(name) || isStakeEngineSuperAnteModeName(name)
-}
 
 function stakeEngineAnteModeRank(name) {
   if (isStakeEngineSuperAnteModeName(name)) return 2

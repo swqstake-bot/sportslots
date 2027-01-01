@@ -89,7 +89,9 @@ export function normalizeAutorunConfig(raw: unknown): AutorunConfig {
   const stopsIn = (o.stops && typeof o.stops === 'object' ? o.stops : {}) as Record<string, unknown>
   const parseNum = (v: unknown, fallback: number | null) => {
     const n = Number(v)
-    return v === null || v === '' || v === undefined ? fallback : Number.isFinite(n) ? n : fallback
+    // null heißt „aus“ und muss aus bleiben, sonst kommt der Standardwert nach jedem Neustart zurück.
+    if (v === null || v === '') return null
+    return v === undefined ? fallback : Number.isFinite(n) ? n : fallback
   }
   const rulesIn = Array.isArray(o.rules) ? o.rules : []
   const rules: AutorunRule[] = rulesIn

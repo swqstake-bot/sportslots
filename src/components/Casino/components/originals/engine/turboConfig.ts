@@ -1,4 +1,5 @@
 import { getOriginalsGame } from '../registry/originalsRegistry'
+import type { OriginalsWorkbenchOptions } from '../schema/workbenchOptions'
 
 /** Games safe for parallel fire-and-forget (single-shot API per bet). */
 const TURBO_BLOCKED = new Set([
@@ -17,6 +18,26 @@ export function isTurboCompatibleGame(slug: string): boolean {
   if (!g?.apiReady) return false
   if (TURBO_BLOCKED.has(slug.toLowerCase())) return false
   return g.supportsAsync
+}
+
+/**
+ * Turbo spielt immer denselben Einsatz mit demselben Ziel. Alles, was den nächsten Einsatz aus dem
+ * letzten Ergebnis ableitet, braucht die normale Reihenfolge und würde im Turbo still übergangen.
+ */
+export function isSequential(o: OriginalsWorkbenchOptions): boolean {
+  const reacts = (value: unknown) => value != null && value !== 'reset' && value !== 'none'
+  const preset = o.strategyPreset ?? 'custom'
+  return (
+    (o.targetSelectionMode === 'combo' && (o.comboParts?.length ?? 0) > 0) ||
+    o.targetSelectionMode === 'random' || Boolean(o.isRandomMultiplier) ||
+    (o.conditionBlocks?.length ?? 0) > 0 ||
+    (preset === 'custom' ? reacts(o.onLoss) || (reacts(o.onWin) && o.onWin !== 'martingale') : preset !== 'flat') ||
+    Boolean(
+      o.isStopOnWinStreak || o.isStopOnLossStreak || o.isStopOnExactRoll || o.stopOnNextWin || o.isVaultAllProfits || o.resetSeedOnLoss || Number(o.preRolls) > 0 ||
+      o.isSeedChangeAfterRolls || o.isSeedChangeAfterWins || o.isSeedChangeAfterLosses || o.isSeedChangeAfterWinStreak || o.isSeedChangeAfterLossStreak || o.isSeedChangeOnMultiplier ||
+      o.isSwitchOverUnderAfterRolls || o.isSwitchOverUnderAfterWins || o.isSwitchOverUnderAfterLosses || o.isSwitchOverUnderAfterWinStreak || o.isSwitchOverUnderAfterLossStreak
+    )
+  )
 }
 
 /**

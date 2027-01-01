@@ -31,13 +31,6 @@ export function normalizeKenoPicks(raw: unknown): number[] {
   return out.sort((a, b) => a - b)
 }
 
-/** Display 1–40 → API 0–39 for the kenoBet mutation. */
-export function kenoPicksToApi(displayPicks: unknown): number[] {
-  return normalizeKenoPicks(displayPicks)
-    .map((n) => n - 1)
-    .filter((n) => n >= 0 && n <= KENO_API_MAX)
-}
-
 /**
  * API / bet-state numbers → display 1–40.
  * Stake returns the same 0–39 space we send.

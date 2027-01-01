@@ -5,8 +5,6 @@ import { CASINO_STORAGE_KEYS } from '../utils/storageRegistry'
 const PAGE_SIZE = 39
 const SLOTS_CACHE_KEY = CASINO_STORAGE_KEYS.stakeSlotsCache
 const NEWEST_PAGES_MAX = 10
-const KURATOR_PAGE_DELAY_MS = 200
-const KURATOR_SWITCH_DELAY_MS = 150
 /**
  * Zusätzliche slugKuratorGroup-Slugs für Quick-Load: sort „newest“ nur innerhalb der Gruppe.
  * Global `slug: 'slots'` + newest deckt nicht alle Provider-Neuerscheinungen ab (z. B. Hacksaw).

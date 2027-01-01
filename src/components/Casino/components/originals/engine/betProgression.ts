@@ -1,3 +1,4 @@
+import { getT } from '../../../../../i18n/useT'
 /**
  * Bet-size progressions for Originals "Automatic" mode.
  *
@@ -15,32 +16,32 @@ export type StrategyPresetId =
   | 'fibonacci'
 
 export const STRATEGY_PRESET_OPTIONS: { value: StrategyPresetId; label: string; hint: string }[] = [
-  { value: 'custom', label: 'Custom (On win / On loss)', hint: 'Use the manual On win / On loss rules below.' },
-  { value: 'flat', label: 'Flat', hint: 'Always bet the base amount.' },
+  { value: 'custom', get label() { return getT()('Eigene Regeln', 'Own rules') }, get hint() { return getT()('Du legst selbst fest, was nach Gewinn und Verlust passiert.', 'You decide what happens after a win and a loss.') } },
+  { value: 'flat', get label() { return getT()('Immer gleich', 'Always the same') }, get hint() { return getT()('Setzt immer den Grundeinsatz.', 'Always bets the base stake.') } },
   {
     value: 'martingale',
     label: 'Martingale',
-    hint: 'Double after every loss, back to base after a win.',
+    get hint() { return getT()('Verdoppelt nach jedem Verlust, nach einem Gewinn zurück zum Grundeinsatz.', 'Doubles after every loss, back to base after a win.') },
   },
   {
     value: 'anti-martingale',
     label: 'Anti-Martingale',
-    hint: 'Double after every win, back to base after a loss.',
+    get hint() { return getT()('Verdoppelt nach jedem Gewinn, nach einem Verlust zurück zum Grundeinsatz.', 'Doubles after every win, back to base after a loss.') },
   },
   {
     value: 'paroli',
     label: 'Paroli',
-    hint: 'Double after a win; reset to base after N wins in a row or after a loss.',
+    get hint() { return getT()('Verdoppelt nach einem Gewinn, zurück nach einer Gewinnserie oder einem Verlust.', 'Doubles after a win, back to base after a win streak or a loss.') },
   },
   {
     value: 'dalembert',
     label: "D'Alembert",
-    hint: 'Add one unit after a loss, remove one unit after a win (never below base).',
+    get hint() { return getT()('Nach einem Verlust eine Einheit mehr, nach einem Gewinn eine weniger, nie unter dem Grundeinsatz.', 'One unit more after a loss, one less after a win, never below the base.') },
   },
   {
     value: 'fibonacci',
-    label: 'Fibonacci',
-    hint: 'Move one step forward in the sequence after a loss, two steps back after a win.',
+    get label() { return getT()('=${label}: ${value}', '=') },
+    get hint() { return getT()('Nach einem Verlust eine Stufe weiter in der Folge, nach einem Gewinn zwei zurück.', 'One step forward in the sequence after a loss, two back after a win.') },
   },
 ]
 

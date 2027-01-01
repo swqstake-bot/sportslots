@@ -7,8 +7,9 @@ import { ACCENT_THEME_VAR_KEYS, accentCssVarsFromHex } from '../utils/accentThem
  * Applies custom accent + optional UI brightness to the app shell (inline) and to
  * `document.documentElement` so `body`, portals, and `[data-app-mode]` surfaces stay in sync.
  */
-export function useAccentInlineStyle(): CSSProperties | undefined {
-  const hex = useUiStore((s) => s.accentCustomHex)
+export function useAccentInlineStyle(enabled = true): CSSProperties | undefined {
+  const customHex = useUiStore((s) => s.accentCustomHex)
+  const hex = enabled ? customHex : null
   const strength = useUiStore((s) => s.accentStrength)
   const brightness = useUiStore((s) => s.accentBrightness)
   const mode = useUiStore((s) => s.currentView)

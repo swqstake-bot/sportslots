@@ -8,6 +8,8 @@
  *   data in that band it falls back to the fixed amount.
  * Every mode except fixed is clamped to [min, max] USD.
  */
+import { getT } from '../i18n/useT';
+import { formatPercent } from '../components/Pult/pultFormat';
 import type { CalibrationRow } from './calibration';
 
 export type StakeMode = 'fixed' | 'balancePct' | 'kelly';
@@ -30,7 +32,7 @@ export interface StakeSizingInput {
 
 export interface StakeSizingResult {
   stakeUsd: number;
-  /** Short English note for the activity log (empty for fixed stakes). */
+  /** Short note for the activity log (empty for fixed stakes). */
   note: string;
 }
 
@@ -59,16 +61,17 @@ export function minimumStakeUsd(s: StakeSizingSettings): number {
 }
 
 export function sizeStakeUsd(s: StakeSizingSettings, input: StakeSizingInput): StakeSizingResult {
+  const t = getT();
   const fixed = Number(s.amount) || 0;
   if (s.stakeMode === 'balancePct') {
     const pct = Math.max(0, Number(s.stakeBalancePct) || 0);
     const raw = (Math.max(0, input.balanceUsd) * pct) / 100;
-    return { stakeUsd: round2(clamp(raw, s)), note: `${pct}% of balance` };
+    return { stakeUsd: round2(clamp(raw, s)), note: t(`${formatPercent(pct)} vom Guthaben`, `${formatPercent(pct)} of the balance`) };
   }
   if (s.stakeMode === 'kelly') {
     const cal = input.calibration;
     if (!cal || !(input.slipOdds > 1)) {
-      return { stakeUsd: round2(clamp(fixed, s)), note: 'Kelly: too few results in this odds band, using fixed amount' };
+      return { stakeUsd: round2(clamp(fixed, s)), note: t('Kelly: zu wenige Ergebnisse bei diesen Quoten, deshalb der Ersatz', 'Kelly: too few results at these odds, so the fallback') };
     }
     const p = Math.min(0.99, cal.ratio / input.slipOdds);
     const f = kellyFractionOf(p, input.slipOdds);
@@ -76,13 +79,13 @@ export function sizeStakeUsd(s: StakeSizingSettings, input: StakeSizingInput): S
     if (f <= 0) {
       return {
         stakeUsd: round2(clamp(0, s)),
-        note: `Kelly: no edge in band ${cal.band} (${cal.actualHitPct.toFixed(0)}% hit vs ${cal.impliedHitPct.toFixed(0)}% implied), minimum stake`,
+        note: t(`Kelly: kein Vorteil, ${formatPercent(cal.actualHitPct)} getroffen statt ${formatPercent(cal.impliedHitPct)}, deshalb das Minimum`, `Kelly: no edge, ${formatPercent(cal.actualHitPct)} won instead of ${formatPercent(cal.impliedHitPct)}, so the minimum`),
       };
     }
     const raw = Math.max(0, input.balanceUsd) * f * share;
     return {
       stakeUsd: round2(clamp(raw, s)),
-      note: `Kelly ×${share}: band ${cal.band} hits ${cal.actualHitPct.toFixed(0)}% vs ${cal.impliedHitPct.toFixed(0)}% implied`,
+      note: t(`Kelly: ${formatPercent(cal.actualHitPct)} getroffen statt ${formatPercent(cal.impliedHitPct)}`, `Kelly: ${formatPercent(cal.actualHitPct)} won instead of ${formatPercent(cal.impliedHitPct)}`),
     };
   }
   return { stakeUsd: fixed, note: '' };

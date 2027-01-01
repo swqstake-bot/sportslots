@@ -1,4 +1,7 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useT } from '../../../../i18n/useT'
+import { Fact, Num } from '../../../Pult/kit'
+import { formatClock, formatCount, formatTimes } from '../../../Pult/pultFormat'
 import { fetchCurrencyRates } from '../../api/stakeChallenges'
 import { betShareIdRegistry } from '../../utils/betShareIdRegistry'
 import { convertToUsd } from '../../utils/monetaryContract'
@@ -24,12 +27,7 @@ const MAX_INCOMING = 1000
 
 type Settings = LiveBetThresholds & { filter: LiveBetFilter; game: string }
 
-const FILTERS: { id: LiveBetFilter; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'bonuses', label: 'Bonuses' },
-  { id: 'high_multiplier', label: 'High multi' },
-  { id: 'high_win', label: 'High win' },
-]
+const FILTERS: LiveBetFilter[] = ['all', 'bonuses', 'high_multiplier', 'high_win']
 
 function loadSettings(): Settings {
   const base: Settings = { ...DEFAULT_LIVE_BET_THRESHOLDS, filter: 'all', game: 'all' }
@@ -38,7 +36,7 @@ function loadSettings(): Settings {
     if (!raw) return base
     const o = JSON.parse(raw) as Partial<Settings>
     return {
-      filter: FILTERS.some((f) => f.id === o.filter) ? (o.filter as LiveBetFilter) : base.filter,
+      filter: FILTERS.includes(o.filter as LiveBetFilter) ? (o.filter as LiveBetFilter) : base.filter,
       game: typeof o.game === 'string' && o.game ? o.game : base.game,
       highMultiplier: Number(o.highMultiplier) >= 1 ? Number(o.highMultiplier) : base.highMultiplier,
       highWinUsd: Number(o.highWinUsd) >= 1 ? Number(o.highWinUsd) : base.highWinUsd,
@@ -49,28 +47,17 @@ function loadSettings(): Settings {
 }
 
 function fmtAmount(n: number | null, currency: string): string {
-  if (n == null) return '-'
+  if (n == null) return '—'
   return `${Number(n.toPrecision(4))} ${currency.toUpperCase()}`
-}
-
-function fmtTime(ts: number): string {
-  try {
-    return new Date(ts).toLocaleTimeString([], { hour12: false })
-  } catch {
-    return ''
-  }
 }
 
 type LiveHouseBetsPanelProps = {
   accessToken: string
 }
 
-/**
- * Site-wide live bets (Stake houseBets stream) with Bonus / High multiplier / High win filters,
- * a per-game filter and live counters. Subscribes only while expanded.
- */
-export const LiveHouseBetsPanel = memo(function LiveHouseBetsPanel({ accessToken }: LiveHouseBetsPanelProps) {
-  const [open, setOpen] = useState(false)
+/** Live-Einsätze aller Spieler auf Stake. Hört nur mit, solange die Ansicht offen ist. */
+export function LiveHouseBetsPanel({ accessToken }: LiveHouseBetsPanelProps) {
+  const t = useT()
   const [settings, setSettings] = useState<Settings>(loadSettings)
   const [bets, setBets] = useState<LiveBet[]>([])
   const [live, setLive] = useState(false)
@@ -89,7 +76,7 @@ export const LiveHouseBetsPanel = memo(function LiveHouseBetsPanel({ accessToken
 
   useEffect(() => {
     const token = accessToken?.trim()
-    if (!open || !token) return
+    if (!token) return
     let cancelled = false
     const loadRates = () => {
       void Promise.resolve(fetchCurrencyRates(token))
@@ -108,11 +95,11 @@ export const LiveHouseBetsPanel = memo(function LiveHouseBetsPanel({ accessToken
       cancelled = true
       window.clearInterval(ratesTimer)
     }
-  }, [open, accessToken])
+  }, [accessToken])
 
   useEffect(() => {
     const token = accessToken?.trim()
-    if (!open || !token) return
+    if (!token) return
     betShareIdRegistry.ensureListening(token)
     const unsubscribe = betShareIdRegistry.subscribeHouseBets((payload: Record<string, unknown>) => {
       const bet = toLiveBet(payload)
@@ -134,7 +121,7 @@ export const LiveHouseBetsPanel = memo(function LiveHouseBetsPanel({ accessToken
       incomingRef.current = []
       setLive(false)
     }
-  }, [open, accessToken])
+  }, [accessToken])
 
   const toUsd = useCallback((amountMajor: number, currency: string): number | null => {
     const converted = convertToUsd(amountMajor, currency, 'major', ratesRef.current) as { usd?: number | null } | null
@@ -164,160 +151,56 @@ export const LiveHouseBetsPanel = memo(function LiveHouseBetsPanel({ accessToken
     setBets([])
   }
 
-  const activeStyle = { color: 'var(--accent)', borderColor: 'var(--accent)' }
-  const emptyText =
-    settings.filter === 'bonuses'
-      ? 'No bonus bets yet...'
-      : settings.filter === 'high_multiplier'
-        ? 'No high multiplier bets yet...'
-        : settings.filter === 'high_win'
-          ? 'No high win bets yet...'
-          : 'Waiting for house bet events...'
+  const labels: Record<LiveBetFilter, string> = {
+    all: t('Alle', 'All'),
+    bonuses: t('Bonus', 'Bonus'),
+    high_multiplier: t('Hoher Multiplikator', 'High multiplier'),
+    high_win: t('Hoher Gewinn', 'High win'),
+  }
+  const game = games.includes(settings.game) ? settings.game : 'all'
 
   return (
-    <div className="challenge-hub-activity-live" aria-label="Live house bets">
-      <div className="challenge-hub-activity-head">
-        <p className="challenge-hub-activity-label">
-          <span
-            aria-hidden="true"
-            className="inline-block w-2 h-2 rounded-full mr-1.5 align-middle"
-            style={{ background: open && live ? '#22c55e' : 'var(--text-muted)' }}
-          />
-          Live Bets
-        </p>
-        <div className="challenge-hub-activity-controls">
-          {open ? (
-            <button
-              type="button"
-              className="challenge-hub-action challenge-hub-action--danger"
-              title="Clear the list and reset the counters"
-              onClick={resetCounters}
-            >
-              Reset
-            </button>
-          ) : null}
-          <button type="button" className="challenge-hub-action challenge-hub-action--ghost" onClick={() => setOpen((v) => !v)}>
-            {open ? 'Collapse' : 'Expand'}
-          </button>
+    <>
+      <div className="kit-head">
+        <div className="kit-segment">
+          {FILTERS.map((id) => <button key={id} type="button" aria-pressed={settings.filter === id} onClick={() => setSettings((s) => ({ ...s, filter: id }))}>{labels[id]}</button>)}
         </div>
+        <span className="kit-note">{live ? t('Verbunden', 'Connected') : t('Wartet auf Daten', 'Waiting for data')}</span>
+        <button type="button" className="pult-btn is-quiet" onClick={resetCounters}>{t('Leeren', 'Clear')}</button>
       </div>
-
-      {open ? (
-        <>
-          <div className="challenge-hub-activity-controls flex-wrap mb-1" role="group" aria-label="Bet filter">
-            {FILTERS.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                aria-pressed={settings.filter === f.id}
-                className="challenge-hub-action challenge-hub-action--ghost"
-                style={settings.filter === f.id ? activeStyle : undefined}
-                onClick={() => setSettings((s) => ({ ...s, filter: s.filter === f.id ? 'all' : f.id }))}
-              >
-                {f.label}
-              </button>
-            ))}
-            <select
-              className="challenge-hub-activity-select"
-              aria-label="Live Stats game filter"
-              value={games.includes(settings.game) || settings.game === 'all' ? settings.game : 'all'}
-              onChange={(e) => setSettings((s) => ({ ...s, game: e.target.value || 'all' }))}
-            >
-              <option value="all">All games</option>
-              {games.map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
+      <div className="kit-bar">
+        <select aria-label={t('Spiel', 'Game')} value={game} onChange={(e) => setSettings((s) => ({ ...s, game: e.target.value }))}>
+          <option value="all">{t('Alle Spiele', 'All games')}</option>
+          {games.map((g) => <option key={g} value={g}>{g}</option>)}
+        </select>
+        <label className="kit-tick">{t('Hoch ab', 'High from')} <Num of={[settings.highMultiplier, (highMultiplier) => setSettings((s) => ({ ...s, highMultiplier }))]} min={1} label={t('Hoher Multiplikator ab', 'High multiplier from')} /> ×</label>
+        <label className="kit-tick">{t('Gewinn ab', 'Win from')} <Num of={[settings.highWinUsd, (highWinUsd) => setSettings((s) => ({ ...s, highWinUsd }))]} min={1} label={t('Hoher Gewinn ab Dollar', 'High win from dollars')} /> $</label>
+      </div>
+      <dl className="kit-facts">
+        <Fact label={t('Einsätze', 'Bets')}>{formatCount(stats.total)}</Fact>
+        <Fact label="Bonus">{formatCount(stats.bonuses)}</Fact>
+        <Fact label={labels.high_multiplier}>{formatCount(stats.highMultiplier)}</Fact>
+        <Fact label={labels.high_win}>{formatCount(stats.highWin)}</Fact>
+        {stats.best && <Fact label={t('Bester', 'Best')}>{formatTimes(stats.best.multiplier)}<small>{stats.best.game}</small></Fact>}
+      </dl>
+      {rows.length === 0 ? <p className="kit-empty">{t('Noch kein passender Einsatz', 'No matching bet yet')}</p> : (
+        <div className="kit-scroll hunt-list">
+          <table className="kit-table">
+            <tbody>
+              {rows.map((b) => (
+                <tr key={b.key}>
+                  <td>{b.game}{b.isBonus && <small>Bonus</small>}</td>
+                  <td>{fmtAmount(b.amount, b.currency)}</td>
+                  <td className={isHighMultiplier(b, thresholds) ? 'pult-net is-up' : undefined}>{b.multiplier != null ? formatTimes(b.multiplier) : '—'}</td>
+                  <td>{fmtAmount(b.payout, b.currency)}</td>
+                  <td>{formatClock(b.at)}</td>
+                  <td>{b.shareId && <button type="button" className="kit-link" title={b.shareId} onClick={() => void navigator.clipboard?.writeText(b.shareId ?? '').catch(() => {})}>{t('ID kopieren', 'Copy ID')}</button>}</td>
+                </tr>
               ))}
-            </select>
-          </div>
-
-          <div className="challenge-hub-activity-controls flex-wrap mb-1 text-[11px] text-[var(--text-muted)]">
-            <label className="flex items-center gap-1" title="A bet counts as high multiplier at or above this multiplier">
-              High multi (x)
-              <input
-                type="number"
-                min={1}
-                step={1}
-                className="w-16 rounded-md border border-[var(--border)] bg-[var(--bg-deep)] px-1 py-0.5 text-[11px]"
-                value={settings.highMultiplier}
-                onChange={(e) => {
-                  const v = Number(e.target.value)
-                  if (Number.isFinite(v) && v >= 1) setSettings((s) => ({ ...s, highMultiplier: v }))
-                }}
-              />
-            </label>
-            <label className="flex items-center gap-1" title="A bet counts as high win when its payout is at or above this USD value">
-              High win ($)
-              <input
-                type="number"
-                min={1}
-                step={1}
-                className="w-16 rounded-md border border-[var(--border)] bg-[var(--bg-deep)] px-1 py-0.5 text-[11px]"
-                value={settings.highWinUsd}
-                onChange={(e) => {
-                  const v = Number(e.target.value)
-                  if (Number.isFinite(v) && v >= 1) setSettings((s) => ({ ...s, highWinUsd: v }))
-                }}
-              />
-            </label>
-          </div>
-
-          <p className="text-[11px] text-[var(--text-muted)] mb-1 tabular-nums">
-            Bets {stats.total} · Bonus {stats.bonuses} · &ge;{settings.highMultiplier}x {stats.highMultiplier} · &ge;$
-            {settings.highWinUsd} {stats.highWin}
-            {stats.best ? ` · Best ${stats.best.multiplier.toFixed(2)}x (${stats.best.game})` : ''}
-          </p>
-
-          {rows.length === 0 ? (
-            <p className="challenge-hub-activity-empty">{emptyText}</p>
-          ) : (
-            <div className="max-h-72 overflow-y-auto">
-              {rows.map((b) => {
-                const high = isHighMultiplier(b, thresholds)
-                return (
-                  <div
-                    key={b.key}
-                    className="flex items-center gap-2 px-1 py-0.5 text-[11px] border-b border-[var(--border)]"
-                    style={high ? { background: 'color-mix(in srgb, var(--accent) 12%, transparent)' } : undefined}
-                  >
-                    <span className="w-[56px] shrink-0 tabular-nums text-[var(--text-muted)]">{fmtTime(b.at)}</span>
-                    <span className="flex-1 min-w-0 truncate" title={b.game}>
-                      {b.game}
-                      {b.isBonus ? <span className="ml-1 text-[9px] font-bold text-[var(--accent)]">BONUS</span> : null}
-                    </span>
-                    <span className="w-[92px] shrink-0 text-right tabular-nums text-[var(--text-muted)]">
-                      {fmtAmount(b.amount, b.currency)}
-                    </span>
-                    <span className="w-[62px] shrink-0 text-right tabular-nums font-semibold">
-                      {b.multiplier != null ? `${b.multiplier.toFixed(2)}x` : '-'}
-                    </span>
-                    <span className="w-[92px] shrink-0 text-right tabular-nums">{fmtAmount(b.payout, b.currency)}</span>
-                    {b.shareId ? (
-                      <button
-                        type="button"
-                        className="challenge-hub-highlight-copy"
-                        title={`Copy house id (${b.shareId})`}
-                        onClick={() => {
-                          try {
-                            navigator?.clipboard?.writeText(b.shareId ?? '').catch(() => {})
-                          } catch {
-                            /* clipboard unavailable */
-                          }
-                        }}
-                      >
-                        ID
-                      </button>
-                    ) : (
-                      <span className="w-[22px] shrink-0" />
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </>
-      ) : null}
-    </div>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
   )
-})
+}

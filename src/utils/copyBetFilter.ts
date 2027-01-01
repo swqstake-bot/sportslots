@@ -1,3 +1,4 @@
+import { getT } from '../i18n/useT'
 import type { CopyBetSettings } from '../store/copyBetStore'
 
 export type FeedOutcome = {
@@ -36,29 +37,31 @@ function splitKeywords(raw: string): string[] {
     .filter(Boolean)
 }
 
+/** null, wenn der Kurs fehlt: ein ungeprüfter Betrag würde als Dollar gelesen (1 Mio. IDR als 1 Mio. $). */
 export function currencyToUsd(
   amount: number,
   currency: string,
   usdRates: Record<string, number>
-): number {
+): number | null {
   const cur = String(currency || '').toLowerCase()
   const rate = usdRates[cur]
   if (!Number.isFinite(amount)) return 0
   if (cur === 'usd' || cur === 'usdt' || cur === 'usdc') return amount
   if (Number.isFinite(rate) && rate > 0) return amount * rate
-  return amount
+  return null
 }
 
+/** null, wenn der Kurs fehlt: sonst würden aus 5 $ ein Einsatz von 5 SOL. */
 export function usdToCurrency(
   usd: number,
   currency: string,
   usdRates: Record<string, number>
-): number {
+): number | null {
   const cur = String(currency || '').toLowerCase()
   if (cur === 'usd' || cur === 'usdt' || cur === 'usdc') return usd
   const rate = usdRates[cur]
   if (Number.isFinite(rate) && rate > 0) return usd / rate
-  return usd
+  return null
 }
 
 export function parseSportBet(row: FeedBoardRow): {
@@ -110,34 +113,35 @@ export function matchCopyFilters(
   stakeUsd: number,
   ownName: string
 ): string | null {
+  const t = getT()
   if (settings.skipOwnBets && ownName && parsed.user.toLowerCase() === ownName.toLowerCase()) {
-    return 'own bet'
+    return t('eigene Wette', 'own bet')
   }
-  if (settings.skipHiddenUsers && parsed.hidden) return 'hidden user'
-  if (settings.skipCustomBet && parsed.customBet) return 'custom/SGM'
+  if (settings.skipHiddenUsers && parsed.hidden) return t('versteckter Spieler', 'hidden player')
+  if (settings.skipCustomBet && parsed.customBet) return t('Kombi aus einem Spiel', 'same-game multi')
   if (parsed.odds < settings.minOdds || parsed.odds > settings.maxOdds) {
-    return `odds ${parsed.odds.toFixed(2)}`
+    return parsed.odds < settings.minOdds ? t('Quote zu niedrig', 'odds too low') : t('Quote zu hoch', 'odds too high')
   }
   if (stakeUsd < settings.minStakeUsd || (settings.maxStakeUsd > 0 && stakeUsd > settings.maxStakeUsd)) {
-    return `stake $${stakeUsd.toFixed(0)}`
+    return stakeUsd < settings.minStakeUsd ? t('Einsatz zu klein', 'stake too small') : t('Einsatz zu groß', 'stake too big')
   }
   if (parsed.legs < settings.minLegs || parsed.legs > settings.maxLegs) {
-    return `legs ${parsed.legs}`
+    return parsed.legs < settings.minLegs ? t('zu wenige Tipps', 'too few legs') : t('zu viele Tipps', 'too many legs')
   }
   if (settings.sportSlug && settings.sportSlug !== 'all' && parsed.sport !== settings.sportSlug) {
-    return `sport ${parsed.sport || '?'}`
+    return t('andere Sportart', 'other sport')
   }
   const eventKeys = splitKeywords(settings.eventFilter)
   if (eventKeys.length > 0) {
     const hay = parsed.event.toLowerCase()
-    if (!eventKeys.some((k) => hay.includes(k))) return 'event filter'
+    if (!eventKeys.some((k) => hay.includes(k))) return t('anderes Spiel', 'other event')
   }
   const includeUsers = splitKeywords(settings.userInclude)
   if (includeUsers.length > 0 && !includeUsers.includes(parsed.user.toLowerCase())) {
-    return 'user not in include'
+    return t('anderer Spieler', 'other player')
   }
   const excludeUsers = splitKeywords(settings.userExclude)
-  if (excludeUsers.includes(parsed.user.toLowerCase())) return 'user excluded'
+  if (excludeUsers.includes(parsed.user.toLowerCase())) return t('Spieler ausgeschlossen', 'player excluded')
   return null
 }
 

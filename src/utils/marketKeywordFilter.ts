@@ -45,13 +45,6 @@ export const MMA_MARKET_TYPE_PRESETS = [
   { id: 'takedowns', label: 'Takedowns', keyword: 'takedown' },
 ] as const
 
-export function detectMmaMarketTypesFromNames(marketNames: string[]): typeof MMA_MARKET_TYPE_PRESETS[number][] {
-  const hay = marketNames.map((n) => n.toLowerCase())
-  return MMA_MARKET_TYPE_PRESETS.filter((preset) =>
-    hay.some((name) => name.includes(preset.keyword))
-  )
-}
-
 export function toggleExcludeKeyword(
   currentExcludeRaw: string,
   keyword: string,

@@ -1,68 +1,49 @@
-import { memo } from 'react'
+import { memo, type KeyboardEvent } from 'react'
+import { useT } from '../../../../i18n/useT'
 
 export type HubTab = 'casino' | 'autorun' | 'archive'
 
-const PRIMARY_TABS: { id: HubTab; label: string; title: string }[] = [
-  {
-    id: 'casino',
-    label: 'Hunter',
-    title: 'Scan and queue Stake casino challenges',
-  },
-  {
-    id: 'autorun',
-    label: 'Balance rules',
-    title: 'Wallet / balance ladder: pick slots and stakes by balance thresholds',
-  },
-  { id: 'archive', label: 'History', title: 'Session review and bet history' },
-]
+export interface TabItem<Id extends string> { id: Id; label: string }
 
-interface ChallengeHubTabStripProps {
-  tab: HubTab
-  onTabChange: (tab: HubTab) => void
-}
-
-export const ChallengeHubTabStrip = memo(function ChallengeHubTabStrip({
-  tab,
-  onTabChange,
-}: ChallengeHubTabStripProps) {
+/** Reiter mit Pfeiltasten. Die Bereiche dazu heißen `<prefix>-panel-<id>`. */
+export function TabStrip<Id extends string>({ items, active, onChange, label, prefix, className = 'challenge-hub-tabs' }: { items: TabItem<Id>[]; active: Id; onChange: (id: Id) => void; label: string; prefix: string; className?: string }) {
+  const onKeyDown = (event: KeyboardEvent, index: number) => {
+    const last = items.length - 1
+    const next = ({ ArrowRight: index === last ? 0 : index + 1, ArrowLeft: index === 0 ? last : index - 1, Home: 0, End: last } as Record<string, number>)[event.key]
+    if (next === undefined) return
+    event.preventDefault()
+    const { id } = items[next]!
+    onChange(id)
+    document.getElementById(`${prefix}-tab-${id}`)?.focus()
+  }
   return (
-    <div className="challenge-hub-tabs" role="tablist" aria-label="Challenge workspace">
-      {PRIMARY_TABS.map((item) => {
-        const selected = tab === item.id
-        return (
-          <button
-            key={item.id}
-            id={`hub-tab-${item.id}`}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            aria-controls={`hub-panel-${item.id}`}
-            tabIndex={selected ? 0 : -1}
-            title={item.title}
-            onClick={() => onTabChange(item.id)}
-            onKeyDown={(event) => {
-              const index = PRIMARY_TABS.findIndex((entry) => entry.id === item.id)
-              const nextIndex = event.key === 'ArrowRight'
-                ? (index + 1) % PRIMARY_TABS.length
-                : event.key === 'ArrowLeft'
-                  ? (index + PRIMARY_TABS.length - 1) % PRIMARY_TABS.length
-                  : event.key === 'Home'
-                    ? 0
-                    : event.key === 'End'
-                      ? PRIMARY_TABS.length - 1
-                      : -1
-              if (nextIndex < 0) return
-              event.preventDefault()
-              const next = PRIMARY_TABS[nextIndex]
-              onTabChange(next.id)
-              document.getElementById(`hub-tab-${next.id}`)?.focus()
-            }}
-            className={`challenge-hub-tab ${selected ? 'is-active' : ''}`.trim()}
-          >
-            {item.label}
-          </button>
-        )
-      })}
+    <div className={className} role="tablist" aria-label={label}>
+      {items.map((item, index) => (
+        <button
+          key={item.id}
+          id={`${prefix}-tab-${item.id}`}
+          type="button"
+          role="tab"
+          aria-selected={active === item.id}
+          aria-controls={`${prefix}-panel-${item.id}`}
+          tabIndex={active === item.id ? 0 : -1}
+          onClick={() => onChange(item.id)}
+          onKeyDown={(event) => onKeyDown(event, index)}
+          className={className === 'challenge-hub-tabs' ? `challenge-hub-tab ${active === item.id ? 'is-active' : ''}`.trim() : undefined}
+        >
+          {item.label}
+        </button>
+      ))}
     </div>
   )
+}
+
+export const ChallengeHubTabStrip = memo(function ChallengeHubTabStrip({ tab, onTabChange }: { tab: HubTab; onTabChange: (tab: HubTab) => void }) {
+  const t = useT()
+  const items: TabItem<HubTab>[] = [
+    { id: 'casino', label: 'Challenges' },
+    { id: 'autorun', label: t('Guthaben-Regeln', 'Balance rules') },
+    { id: 'archive', label: t('Verlauf', 'History') },
+  ]
+  return <TabStrip items={items} active={tab} onChange={onTabChange} label={t('Ansichten der Jagd', 'Hunt views')} prefix="hub" />
 })

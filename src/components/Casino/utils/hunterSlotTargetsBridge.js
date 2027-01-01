@@ -49,9 +49,3 @@ export function setTelegramSlotTargets(map) {
   telegramMap = map && typeof map === 'object' ? { ...map } : {}
   recompute()
 }
-
-/** Nur Telegram-Ziele löschen (z. B. Lauschen beenden). */
-export function clearTelegramSlotTargets() {
-  telegramMap = {}
-  recompute()
-}

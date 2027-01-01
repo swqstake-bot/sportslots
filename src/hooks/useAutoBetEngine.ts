@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useAutoBetStore } from '../store/autoBetStore';
 import { useUserStore } from '../store/userStore';
+import { getT } from '../i18n/useT';
+import { formatTimes, formatUsd } from '../components/Pult/pultFormat';
+import { strategyText } from '../components/AutoBet/sportText';
+import { fetchAllActiveSportBets } from '../services/activeSportBets';
 import { StakeApi } from '../api/client';
 import { Queries } from '../api/queries';
 import { setShieldOdds } from '../store/shieldOddsCache';
@@ -182,8 +186,22 @@ function clampTournamentFixtureLimit(scanLimit: number | undefined): number {
   return Math.min(Math.max(1, n), TOURNAMENT_FIXTURE_LIMIT_CAP);
 }
 
+function noMoney(currency: string, haveUsd: number, needUsd: number): string {
+  return getT()(
+    `Das Guthaben in ${currency.toUpperCase()} reicht nicht: ${formatUsd(haveUsd)} da, ${formatUsd(needUsd)} nötig. AutoBet stoppt.`,
+    `The balance in ${currency.toUpperCase()} is too low: ${formatUsd(haveUsd)} available, ${formatUsd(needUsd)} needed. AutoBet stops.`
+  );
+}
+
+function slipText(count: string, legs: number, odds: number, stakeUsd: number): string {
+  return getT()(
+    `Schein ${count} gesetzt: ${legs} Tipps, Quote ${formatTimes(odds)}, Einsatz ${formatUsd(stakeUsd)}`,
+    `Slip ${count} placed: ${legs} legs, odds ${formatTimes(odds)}, stake ${formatUsd(stakeUsd)}`
+  );
+}
+
 export function useAutoBetEngine() {
-  const { isRunning, addLog, addRuntimeLog, stop, updateHeartbeat } = useAutoBetStore();
+  const { isRunning, addLog, stop, updateHeartbeat } = useAutoBetStore();
   const { addActiveBet } = useUserStore();
   const [isProcessing, setIsProcessing] = useState(false);
   const processingRef = useRef(false);
@@ -197,10 +215,15 @@ export function useAutoBetEngine() {
   const sessionBetIdsRef = useRef<Set<string>>(new Set());
   /** Sports GraphQL schema checked once per run. */
   const schemaCheckedRef = useRef(false);
+  /** Zählt die Starts: Nach Stoppen und schnellem Neustart endet der alte Durchlauf. */
+  const runRef = useRef(0);
+  /** Letzte brauchbare Kurse, falls Stake zwischendurch keine liefert. */
+  const ratesRef = useRef<Record<string, number>>({});
 
   // Reset count when starting
   useEffect(() => {
     if (isRunning) {
+      runRef.current += 1;
       placedBetsCount.current = 0;
       useAutoBetStore.getState().resetSessionStats();
       const exposure = exposureFromBets(useUserStore.getState().activeBets || []);
@@ -227,33 +250,23 @@ export function useAutoBetEngine() {
     
     processingRef.current = true;
     setIsProcessing(true);
-    let scheduledActiveLimitRetry = false;
+    const run = runRef.current;
+    const active = () => runRef.current === run && useAutoBetStore.getState().isRunning;
+    let nextScanMs = 30_000;
+    const t = getT();
 
     const tournamentParsed = resolveTournamentScope(settings);
-    const startParts = [
-      `Sport setting: ${settings.sportSlug}`,
-      `GameType: ${settings.gameType}`,
-      `Strategie: ${settings.strategy}`,
-    ];
-    if (tournamentParsed) {
-      startParts.push(
-        `Turnier: /sports/${tournamentParsed.sport}/${tournamentParsed.category}/${tournamentParsed.tournament}`
-      );
-    }
-    if (tournamentParsed && settings.fillUpEventMaxLegs) {
-      startParts.push('Event fill mode: max. Legs pro Turnier (Max Legs als Obergrenze)');
-    }
-    if (settings.fillUp) {
-      startParts.push(`Fill-Up: bis ${ACTIVE_SPORT_BETS_MAX_TOTAL} aktive Wetten`);
-    }
+    const startParts = [strategyText(t, settings.strategy).name];
+    if (tournamentParsed) startParts.push(`${tournamentParsed.category}/${tournamentParsed.tournament}`);
+    else if (settings.sportSlug && !['all', 'starting_soon'].includes(settings.sportSlug)) startParts.push(settings.sportSlug);
     const kickoffLog = formatKickoffWindowLog(settings);
     if (kickoffLog) startParts.push(kickoffLog);
-    addLog(`Starting AutoBet cycle… (${startParts.join(' · ')})`, 'info');
+    addLog(`${t('Suchlauf beginnt', 'Scan starts')}: ${startParts.join(', ')}`, 'info');
     updateHeartbeat();
     const kickoffBounds = getKickoffWindowBounds(settings);
 
     if (placedBetsCount.current >= settings.numberOfBets && (!settings.fillUp || settings.dryRun)) {
-      addLog(`Target number of bets reached (${settings.numberOfBets}). Stopping.`, 'success');
+      addLog(t(`${settings.numberOfBets} Scheine gesetzt, fertig.`, `${settings.numberOfBets} slips placed, done.`), 'success');
       stop();
       processingRef.current = false;
       setIsProcessing(false);
@@ -264,21 +277,27 @@ export function useAutoBetEngine() {
       // 00. Once per run: check that Stake still accepts our sports queries.
       if (!schemaCheckedRef.current) {
         schemaCheckedRef.current = true;
+        // Offene Scheine frisch laden, damit keine Kombination doppelt gesetzt wird.
+        const open = await fetchAllActiveSportBets(currentUser.name).catch(() => null);
+        if (open?.length) {
+          useUserStore.getState().setActiveBets(open);
+          const exposure = exposureFromBets(open);
+          sessionSignaturesRef.current = exposure.signatures;
+          outcomeCountsRef.current = exposure.outcomeCounts;
+        }
         const schema = await checkSportsSchema(currentUser.name);
         if (schema.problems.length > 0) {
-          for (const p of schema.problems) addLog(`Stake API changed: ${p}`, 'error');
-          addLog('AutoBet stopped: the app needs an update for this Stake change (see errors above).', 'error');
+          for (const p of schema.problems) addLog(`${t('Stake hat etwas geändert', 'Stake changed something')}: ${p}`, 'error');
+          addLog(t('AutoBet ist gestoppt, dafür braucht die App ein Update.', 'AutoBet stopped, the app needs an update for this.'), 'error');
           stop();
           return;
         }
         if (schema.warnings.length > 0) {
-          addLog(`API check skipped some queries (${schema.warnings.length}): ${schema.warnings[0].slice(0, 160)}`, 'warning');
-        } else {
-          addLog('Stake API check OK.', 'info');
+          addLog(`${t('Prüfung unvollständig', 'Check incomplete')}: ${schema.warnings[0].slice(0, 160)}`, 'warning');
         }
       }
       if (settings.dryRun) {
-        addLog('DRY RUN: slips are built and logged but NOT placed.', 'warning');
+        addLog(t('Übung: Scheine werden nur gebaut, nicht gesetzt.', 'Practice: slips are only built, not placed.'), 'warning');
       }
 
       // 0. Fetch Currency Rates (for USD conversion) with retry
@@ -290,26 +309,27 @@ export function useAutoBetEngine() {
       for (let attempt = 1; attempt <= maxFxRetries; attempt++) {
         try {
           const rates = await fetchCurrencyRates('');
-          if (rates && typeof rates === 'object' && Object.keys(rates).length > 0) {
+          if (rates && (!needsCurrency || Number(rates[settings.currency.toLowerCase()]) > 0)) {
             ratesMap = rates;
+            ratesRef.current = rates;
             fxFetchSuccess = true;
             break;
           } else if (needsCurrency) {
-            // Treat falsy/empty rates like failure for non-USD
-            throw new Error('Received falsy or empty rates');
+            throw new Error('rate missing');
           }
         } catch (err) {
           console.warn(`Failed to fetch currency rates (attempt ${attempt}/${maxFxRetries})`, err);
           if (attempt < maxFxRetries && needsCurrency) {
             const backoffMs = 2000 * Math.pow(2, attempt - 1);
-            addLog(`Currency rates fetch failed (attempt ${attempt}/${maxFxRetries}). Retrying in ${backoffMs}ms...`, 'warning');
             await new Promise(resolve => setTimeout(resolve, backoffMs));
           }
         }
       }
       
-      if (!fxFetchSuccess && needsCurrency) {
-        addLog(`CRITICAL: Failed to fetch currency rates after ${maxFxRetries} attempts. Stopping for safety.`, 'error');
+      if (!active()) return;
+      if (!fxFetchSuccess) ratesMap = ratesRef.current;
+      if (!fxFetchSuccess && needsCurrency && !(Number(ratesMap[settings.currency.toLowerCase()]) > 0)) {
+        addLog(t(`Kein Kurs für ${settings.currency.toUpperCase()}. AutoBet stoppt, weil der Einsatz nicht umgerechnet werden kann.`, `No rate for ${settings.currency.toUpperCase()}. AutoBet stops because the stake cannot be converted.`), 'error');
         stop();
         processingRef.current = false;
         setIsProcessing(false);
@@ -337,20 +357,11 @@ export function useAutoBetEngine() {
       if (isLimitReached) {
         if (settings.fillUp) {
             const waitMs = 60000 + Math.random() * 120000; // 1–3 min zufällig
-            const eventFillNote =
-              tournamentParsed && settings.fillUpEventMaxLegs ? ' · Event fill mode bleibt aktiv' : '';
-            addLog(
-              `Active bets limit (${ACTIVE_SPORT_BETS_MAX_TOTAL}) reached. Fill Up: Pause ${Math.round(waitMs / 60000)} min, dann erneut scannen.${eventFillNote}`,
-              'warning'
-            );
-            processingRef.current = false;
-            setIsProcessing(false);
-            
-            if (timeoutRef.current) clearTimeout(timeoutRef.current);
-            timeoutRef.current = setTimeout(processAutoBet, waitMs);
+            addLog(t(`${ACTIVE_SPORT_BETS_MAX_TOTAL} Scheine sind offen, mehr erlaubt Stake nicht. Nächster Versuch in ${Math.round(waitMs / 60000)} min.`, `${ACTIVE_SPORT_BETS_MAX_TOTAL} slips are open, Stake allows no more. Next try in ${Math.round(waitMs / 60000)} min.`), 'warning');
+            nextScanMs = waitMs;
             return;
         } else {
-            addLog(`Active bets limit (${ACTIVE_SPORT_BETS_MAX_TOTAL}) reached. Cannot place more bets until some settle.`, 'error');
+            addLog(t(`${ACTIVE_SPORT_BETS_MAX_TOTAL} Scheine sind offen, mehr erlaubt Stake nicht. AutoBet stoppt.`, `${ACTIVE_SPORT_BETS_MAX_TOTAL} slips are open, Stake allows no more. AutoBet stops.`), 'error');
             stop();
             processingRef.current = false;
             setIsProcessing(false);
@@ -365,14 +376,15 @@ export function useAutoBetEngine() {
         const rate = ratesMap[cur];
         return Number.isFinite(rate) && rate > 0 ? amount * rate : null;
       };
-      const cycleRisk = riskLimitStopReason(settings, {
+      const limitReason = (limits: typeof settings, nextStakeUsd: number) => riskLimitStopReason(limits, {
         sessionNetUsd: sessionNetUsd(sessionBetIdsRef.current, getFinishedSportBetsSnapshot(), toUsdAmount).netUsd,
         sessionInvestedUsd: useAutoBetStore.getState().investedUsd,
         dailyStakedUsd: readDailyStakeUsd(),
-        nextStakeUsd: 0,
+        nextStakeUsd,
       });
+      const cycleRisk = limitReason(settings, 0);
       if (cycleRisk) {
-        addLog(`${cycleRisk} Stopping AutoBet.`, 'warning');
+        addLog(`${cycleRisk} ${t('AutoBet stoppt.', 'AutoBet stops.')}`, 'warning');
         stop();
         return;
       }
@@ -385,33 +397,24 @@ export function useAutoBetEngine() {
       if (initialCurrency !== 'usd') {
          if (ratesMap[initialCurrency]) {
              initialExchangeRate = ratesMap[initialCurrency];
-             addLog(`Exchange Rate: 1 ${settings.currency.toUpperCase()} = $${initialExchangeRate.toFixed(2)}`, 'info');
          } else {
-             addLog(`CRITICAL: Exchange rate missing for ${settings.currency}. Stopping.`, 'error');
+             addLog(t(`Kein Kurs für ${settings.currency.toUpperCase()}. AutoBet stoppt.`, `No rate for ${settings.currency.toUpperCase()}. AutoBet stops.`), 'error');
              stop();
              return;
          }
       }
 
-      const initialCryptoAmount = parseFloat((settings.amount / initialExchangeRate).toFixed(8));
+      const firstStakeUsd = minimumStakeUsd(settings);
+      const initialCryptoAmount = parseFloat((firstStakeUsd / initialExchangeRate).toFixed(8));
       
       if (currentBalance < initialCryptoAmount) {
-        addLog(`Insufficient balance: ${currentBalance} ${settings.currency} < ${initialCryptoAmount} (${settings.amount} USD)`, 'error');
+        addLog(noMoney(settings.currency, currentBalance * initialExchangeRate, firstStakeUsd), 'error');
         stop();
         return;
       }
 
-      // If we are in fillUp mode and we've reached the target number of bets for this session, 
-      // but NOT the global 150 limit, we should technically pause or stop?
-      // No, user said: "Wenn nicht füllt er wieder auf, also quasi nicht anzahl an wetten sondern 'fill up'"
-      // So if fillUp is ON, we ignore 'numberOfBets' setting essentially, or we treat numberOfBets as "bets per batch"?
-      // The user instruction implies: "Keep betting until 150 active bets is reached".
-      // So we should probably ignore `placedBetsCount` check if fillUp is active, OR user sets a high number.
-      // Let's assume numberOfBets is still a safety cap per run, but for fillUp we might want to override it?
-      // For now, let's stick to the logic: if 150 limit is NOT reached, we continue.
-      
       if (!tournamentParsed && settings.eventTournamentUrl?.trim()) {
-        addLog('Invalid Event URL: paste a Stake link containing /sports/{sport}/{category}/{tournament}', 'error');
+        addLog(t('Der Turnier-Link passt nicht. Nimm den Link der Turnierseite bei Stake.', 'The tournament link does not fit. Use the link of the tournament page on Stake.'), 'error');
         stop();
         processingRef.current = false;
         setIsProcessing(false);
@@ -423,27 +426,20 @@ export function useAutoBetEngine() {
 
       if (tournamentParsed) {
         sportsToScan = [{ name: tournamentParsed.tournament, slug: tournamentParsed.sport }];
-        addLog(
-          `Lade Turnier: /sports/${tournamentParsed.sport}/${tournamentParsed.category}/${tournamentParsed.tournament}` +
-            (settings.fillUpEventMaxLegs ? ' · Event fill mode aktiv' : ''),
-          'info'
-        );
       } else if (settings.sportSlug === 'starting_soon') {
         // "Starting Soon" uses a single mixed query, so we create a dummy "sport" entry to trigger the loop once
         sportsToScan = [{ name: 'Starting Soon', slug: 'starting_soon' }];
-        addLog('Scanning "Starting Soon" fixtures (Mixed Sports)...', 'info');
       } else if (settings.sportSlug && settings.sportSlug !== 'all') {
         sportsToScan = [{ name: settings.sportSlug, slug: settings.sportSlug }];
-        addLog(`Targeting specific sport: ${settings.sportSlug}`, 'info');
       } else {
         // Fetch Top Sports (Standard "All" behavior)
         // Force 'upcoming' if Shield is enabled OR Ignore Live Games is checked
         const forceUpcoming = settings.stakeShield?.enabled || settings.ignoreLiveGames;
         
         if (settings.stakeShield?.enabled && settings.gameType === 'live') {
-             addLog('Stake Shield enabled: Switching to "Upcoming" games only (Shield not supported on Live).', 'warning');
+             addLog(t('Stake Shield gibt es nicht für laufende Spiele. Gesucht wird nur vor dem Anstoß.', 'Stake Shield is not available for live events. Only upcoming events are searched.'), 'warning');
         } else if (settings.ignoreLiveGames && settings.gameType === 'live') {
-             addLog('Ignore Live Games enabled: Switching to "Upcoming" games only.', 'warning');
+             addLog(t('Laufende Spiele werden ausgelassen. Gesucht wird nur vor dem Anstoß.', 'Live events are skipped. Only upcoming events are searched.'), 'warning');
         }
         
         const typeParam = forceUpcoming ? 'upcoming' : (settings.gameType === 'live' ? 'live' : 'upcoming'); 
@@ -456,11 +452,11 @@ export function useAutoBetEngine() {
         });
 
         if (!sportRes.data?.sportList) {
-          throw new Error('Failed to fetch sports list');
+          throw new Error(t('Die Sportarten ließen sich nicht laden.', 'The list of sports could not be loaded.'));
         }
         sportsToScan = sportRes.data.sportList.slice(0, 5); // Limit to top 5
         const sportNames = sportsToScan.map(s => s.name).join(', ');
-        addLog(`Scanning top sports: ${sportNames}`, 'info');
+        addLog(`${t('Sportarten', 'Sports')}: ${sportNames}`, 'info');
       }
 
       const candidates: any[] = [];
@@ -471,20 +467,15 @@ export function useAutoBetEngine() {
       const outcomeIncludeKw = parseMarketKeywords(settings.outcomeIncludeKeywords);
       const rejections = { status: 0, kickoff: 0, odds: 0, marketStatus: 0, outcomeStatus: 0, noMarkets: 0, marketFilter: 0 };
       let fixturesSeen = 0;
-      let consecutiveMarketInactive = 0;
-
-      if (marketIncludeKw.length || marketExcludeKw.length || outcomeIncludeKw.length) {
-        addLog(
-          `Market filters active — include: [${marketIncludeKw.join(', ') || 'any'}], exclude: [${marketExcludeKw.join(', ') || 'none'}], outcomes: [${outcomeIncludeKw.join(', ') || 'any'}]`,
-          'info'
-        );
-      }
+      const eventWords = tournamentParsed ? [] : parseMarketKeywords(settings.eventFilter);
 
       let tournamentProcessed = false;
 
       for (const sport of sportsToScan) {
         // Check running state again between fetches
-        if (!useAutoBetStore.getState().isRunning) break;
+        if (!active()) break;
+        /** Spiele in Folge, deren Märkte alle gesperrt sind: dann ist die Liste veraltet. */
+        let closedInRow = 0;
 
         // Force upcoming if Shield is enabled OR if Ignore Live Games is checked
         const forceUpcoming = settings.stakeShield?.enabled || settings.ignoreLiveGames;
@@ -496,7 +487,7 @@ export function useAutoBetEngine() {
 
         for (const type of typesToFetch) {
             if (tournamentParsed && tournamentProcessed) continue;
-            if (!useAutoBetStore.getState().isRunning) break;
+            if (!active()) break;
             try {
                 let fixtures: any[] = [];
 
@@ -505,8 +496,8 @@ export function useAutoBetEngine() {
                     const loadTournamentFixtures = async (group: string) => {
                         const map = new Map<string, any>();
                         const apiLimit = clampTournamentFixtureLimit(settings.scanLimit);
-                        for (const t of typesToFetch) {
-                            const apiType = mapTournamentFixtureListType(t);
+                        for (const listType of typesToFetch) {
+                            const apiType = mapTournamentFixtureListType(listType);
                             const fixtureRes = await StakeApi.query<any>(Queries.SlugTournamentFixtureList, {
                                 sport: tournamentParsed.sport,
                                 category: tournamentParsed.category,
@@ -517,10 +508,7 @@ export function useAutoBetEngine() {
                             });
                             const slugTournament = fixtureRes.data?.slugTournament;
                             if (!slugTournament) {
-                                addLog(
-                                    `slugTournament not found for ${tournamentParsed.sport}/${tournamentParsed.category}/${tournamentParsed.tournament} (API type: ${apiType}, group: ${group})`,
-                                    'warning'
-                                );
+                                addLog(t(`Stake kennt das Turnier ${tournamentParsed.tournament} nicht.`, `Stake does not know the tournament ${tournamentParsed.tournament}.`), 'warning');
                                 continue;
                             }
                             for (const f of slugTournament.fixtureList || []) {
@@ -531,13 +519,9 @@ export function useAutoBetEngine() {
                     };
                     fixtures = await loadTournamentFixtures('main');
                     if (fixtures.length === 0 && tournamentParsed.sport === 'mma') {
-                        addLog('Tournament: no fixtures with group "main", retrying with "threeway"...', 'warning');
                         fixtures = await loadTournamentFixtures('threeway');
                     }
-                    addLog(
-                        `Tournament fixtures: ${fixtures.length} (API: ${typesToFetch.map(mapTournamentFixtureListType).join(', ')}, limit ≤${TOURNAMENT_FIXTURE_LIMIT_CAP})`,
-                        'info'
-                    );
+                    addLog(t(`${fixtures.length} Spiele im Turnier`, `${fixtures.length} events in the tournament`), 'info');
                 } else if (sport.slug === 'starting_soon') {
                     // Special Query for Starting Soon (Mixed)
                     // Use FixtureList query which supports mixed sports
@@ -584,16 +568,11 @@ export function useAutoBetEngine() {
                 }
                 
                 fixturesSeen += fixtures.length;
-                // addLog(`Found ${fixtures.length} fixtures for ${sport.name} (${type})`, 'info');
                 
                 // 4. Extract Candidates (Outcomes)
                 for (const fixture of fixtures) {
-                if (!useAutoBetStore.getState().isRunning) break;
-                // If we hit too many inactive markets, we might want to break early and re-fetch (or just let it continue)
-                if (consecutiveMarketInactive > 10) {
-                     addLog(`Too many consecutive inactive markets (>10). Stopping current scan to refresh fixtures.`, 'warning');
-                     break; // Break fixture loop
-                }
+                if (!active()) break;
+                if (closedInRow > 10) break;
 
                 // For live games, status might be 'active' or 'live'
                 // For upcoming, status is usually 'scheduled' or 'active'
@@ -617,18 +596,9 @@ export function useAutoBetEngine() {
                 }
                 
                 // Event Filter (Keywords) — skipped when a tournament URL scopes fixtures already
-                if (!tournamentParsed && settings.eventFilter && settings.eventFilter.trim().length > 0) {
-                    const filterText = settings.eventFilter.toLowerCase();
-                    const fixtureName = (fixture.name || '').toLowerCase();
-                    const tournamentName = (fixture.tournament?.name || '').toLowerCase();
-                    const categoryName = (fixture.tournament?.category?.name || '').toLowerCase();
-                    
-                    // Check if any of the names contain the filter text
-                    const matches = fixtureName.includes(filterText) || 
-                                  tournamentName.includes(filterText) || 
-                                  categoryName.includes(filterText);
-                                  
-                    if (!matches) continue;
+                if (eventWords.length > 0) {
+                    const names = marketKeywordHaystack([fixture.name, fixture.tournament?.name, fixture.tournament?.category?.name]);
+                    if (!eventWords.some((word) => names.includes(word))) continue;
                 }
 
                 // Fetch Detailed Markets (Undercards)
@@ -663,6 +633,7 @@ export function useAutoBetEngine() {
 
                 // Check Odds and Market
                 let hasMarkets = false;
+                let openMarkets = 0;
                 if (fixtureGroups) {
                     for (const group of fixtureGroups) {
                     if (group.templates) {
@@ -676,12 +647,10 @@ export function useAutoBetEngine() {
                             // But maybe status string is different?
                             if (market.status !== 'active' && market.status !== 'open') {
                                 rejections.marketStatus++;
-                                consecutiveMarketInactive++; // Increment inactive counter
                                 continue;
                             }
                             
-                            // Reset counter if we found an active market
-                            consecutiveMarketInactive = 0;
+                            openMarkets++;
 
                             const marginPct = marketMarginPct(
                               (market.outcomes || []).filter((o: any) => o?.active).map((o: any) => Number(o.odds))
@@ -749,7 +718,7 @@ export function useAutoBetEngine() {
                                 outcomeId: outcome.id,
                                 outcomeName: outcome.name,
                                 odds: odds,
-                                sportSlug: sport.slug, // Track sport slug for mixing validation
+                                sportSlug: fixture.tournament?.category?.sport?.slug || sport.slug,
                                 isLive: isFixtureLiveMatch(fixture),
                                 fixtureStartTimeMs: getFixtureStartTimeMs(fixture),
                                 marginPct: marginPct ?? undefined,
@@ -764,18 +733,13 @@ export function useAutoBetEngine() {
                     }
                 }
                 if (!hasMarkets) rejections.noMarkets++;
+                closedInRow = hasMarkets && openMarkets === 0 ? closedInRow + 1 : 0;
                 }
                 
-                if (candidates.length > 0) {
-                    addLog(`${sport.name} (${type}): Found ${candidates.length} valid candidates.`, 'success');
-                } else {
-                    // Only log if no candidates found after trying
-                    // addLog(`${sport.name} (${type}): No candidates.`, 'info');
-                }
 
             } catch (err: any) {
                 console.error(`Error fetching fixtures for ${sport.name} (${type})`, err);
-                addLog(`Error scanning ${sport.name} (${type}): ${err.message || 'Unknown error'}`, 'error');
+                addLog(`${sport.name}: ${t('Spiele nicht geladen', 'events not loaded')} (${err.message || '?'})`, 'error');
             }
         }
       }
@@ -804,22 +768,19 @@ export function useAutoBetEngine() {
       });
 
       if (candidates.length === 0) {
-        const filterHint =
-          rejections.marketFilter > 0 && (marketIncludeKw.length || marketExcludeKw.length || outcomeIncludeKw.length)
-            ? ' Hint: Filter rejections high — try clearing Include/Exclude/Outcome fields or MMA prop chips.'
-            : '';
-        addLog(`No suitable bets found in this scan. Rejections: Status=${rejections.status}, Kickoff=${rejections.kickoff}, Market=${rejections.marketStatus}, Outcome=${rejections.outcomeStatus}, Filter=${rejections.marketFilter}, Odds=${rejections.odds}.${filterHint} Retrying in 30s...`, 'info');
-        
-        // If we broke due to consecutive inactive markets, we should probably retry sooner?
-        // But 30s is fine.
-        processingRef.current = false;
-        setIsProcessing(false);
-        if (timeoutRef.current) clearTimeout(timeoutRef.current);
-        timeoutRef.current = setTimeout(processAutoBet, 30000);
+        if (!active()) return;
+        addLog(
+          t(
+            `Nichts Passendes in ${fixturesSeen} Spielen. Aussortiert: ${rejections.odds} wegen der Quote, ${rejections.marketFilter} durch deine Filter, ${rejections.marketStatus + rejections.outcomeStatus} gesperrt, ${rejections.kickoff} wegen der Anstoßzeit, ${rejections.status} Spiele live oder abgesagt. Nächster Suchlauf in 30 s.`,
+            `Nothing suitable in ${fixturesSeen} events. Sorted out: ${rejections.odds} because of the odds, ${rejections.marketFilter} by your filters, ${rejections.marketStatus + rejections.outcomeStatus} closed, ${rejections.kickoff} because of the kickoff time, ${rejections.status} events live or cancelled. Next scan in 30 s.`
+          ),
+          'info'
+        );
         return;
       }
 
       // 5. Select Outcomes and Place Bets (Batch Loop)
+      addLog(t(`${candidates.length} passende Tipps in ${fixturesSeen} Spielen`, `${candidates.length} matching picks in ${fixturesSeen} events`), 'info');
       let consecutiveFailures = 0;
 
       // Use a local balance tracker to prevent overspending before the store updates
@@ -832,7 +793,7 @@ export function useAutoBetEngine() {
       let calibrationCache: CalibrationRow[] | null = null;
 
       // Fill-up: place until API account cap; otherwise cap by numberOfBets.
-      while (useAutoBetStore.getState().isRunning) {
+      while (active()) {
         const currentSettings = useAutoBetStore.getState().settings;
         const isDryRun = !!currentSettings.dryRun;
         const fillUpActive = currentSettings.fillUp && !isDryRun;
@@ -847,7 +808,7 @@ export function useAutoBetEngine() {
             if (ratesMap[loopCurrency]) {
                 loopExchangeRate = ratesMap[loopCurrency];
             } else {
-                addLog(`CRITICAL: Exchange rate missing for ${currentSettings.currency}. Stopping.`, 'error');
+                addLog(t(`Kein Kurs für ${currentSettings.currency.toUpperCase()}. AutoBet stoppt.`, `No rate for ${currentSettings.currency.toUpperCase()}. AutoBet stops.`), 'error');
                 stop();
                 return;
             }
@@ -859,26 +820,21 @@ export function useAutoBetEngine() {
 
         // Safety break if we've tried too many times in one scan without success
         if (consecutiveFailures >= 10) {
-            addLog(`Too many consecutive failures (${consecutiveFailures}). Re-scanning to get fresh odds/fixtures.`, 'warning');
+            addLog(t('Zehnmal in Folge kein Schein. Die Spiele werden neu geladen.', 'No slip ten times in a row. Events are loaded again.'), 'warning');
             break;
         }
 
         // Check Balance
         if (localAvailableBalance < minCryptoAmount) {
-            addLog(`Insufficient balance for next bet: ${localAvailableBalance.toFixed(8)} < ${minCryptoAmount} (${minStakeUsd} USD)`, 'error');
+            addLog(noMoney(currentSettings.currency, localAvailableBalance * loopExchangeRate, minStakeUsd), 'error');
             stop();
             return;
         }
 
         // Stake limits (session / day) before every bet
-        const stakeLimitReason = riskLimitStopReason(currentSettings, {
-            sessionNetUsd: 0,
-            sessionInvestedUsd: useAutoBetStore.getState().investedUsd,
-            dailyStakedUsd: readDailyStakeUsd(),
-            nextStakeUsd: minStakeUsd,
-        });
+        const stakeLimitReason = limitReason(currentSettings, minStakeUsd);
         if (stakeLimitReason) {
-            addLog(`${stakeLimitReason} Stopping AutoBet.`, 'warning');
+            addLog(`${stakeLimitReason} ${t('AutoBet stoppt.', 'AutoBet stops.')}`, 'warning');
             stop();
             return;
         }
@@ -942,10 +898,10 @@ export function useAutoBetEngine() {
         }
 
         if (selections.length < minLegsToUse) {
+            const capped = candidates.length - availableCandidates.length;
             addLog(
-              maxPerOutcome > 0 && availableCandidates.length < candidates.length
-                ? `Could not form a valid bet slip with ${minLegsToUse} unique fixtures (${candidates.length - availableCandidates.length} lines hit the max-slips-per-outcome cap). Retrying selection...`
-                : `Could not form a valid bet slip with ${minLegsToUse} unique fixtures. Retrying selection...`,
+              t(`Kein Schein mit ${minLegsToUse} verschiedenen Spielen möglich.`, `No slip with ${minLegsToUse} different events possible.`) +
+                (capped > 0 ? ` ${t(`${capped} Tipps haben schon genug Scheine.`, `${capped} picks already have enough slips.`)}` : ''),
               'warning'
             );
             useAutoBetStore.getState().bumpSkipped(1);
@@ -956,10 +912,7 @@ export function useAutoBetEngine() {
 
         const slipSig = slipSignature(selections.map((s) => s.outcomeId));
         if (placedSlipSignatures.has(slipSig)) {
-            addLog(
-              'Keine noch nicht vergebene Kombination in diesem Scan (Zufallsversuche erschöpft). Nächster Versuch…',
-              'warning'
-            );
+            addLog(t('Alle gefundenen Kombinationen sind schon gesetzt.', 'All combinations found are already placed.'), 'warning');
             consecutiveFailures++;
             await new Promise((r) => setTimeout(r, 400));
             continue;
@@ -967,10 +920,6 @@ export function useAutoBetEngine() {
 
         // 6. Place Bet — kein #n/max bei „Placing“ (Zählung erst nach API-Erfolg, sonst irreführend)
         const totalOdds = selections.reduce((acc, s) => acc * s.odds, 1);
-        addLog(
-          `Placing bet: ${selections.length} legs, odds ${totalOdds.toFixed(2)}… (session cap ${maxBets})`,
-          'info'
-        );
 
         const outcomeIds = selections.map(s => s.outcomeId);
         const identifier = generateUUID();
@@ -987,7 +936,7 @@ export function useAutoBetEngine() {
             if (isStrict) {
                 const hasLiveLegs = selections.some(s => s.isLive);
                 if (hasLiveLegs) {
-                    addLog('Skipping bet: Stake Shield unavailable for Live games (Strict Mode).', 'warning');
+                    addLog(t('Schein ausgelassen: Stake Shield gibt es nicht für laufende Spiele.', 'Slip skipped: Stake Shield is not available for live events.'), 'warning');
                     useAutoBetStore.getState().bumpSkipped(1);
                     consecutiveFailures++;
                     continue; // Skip this bet
@@ -997,14 +946,14 @@ export function useAutoBetEngine() {
             try {
                 // 2. Check if eligible (multi bet required)
                 if (selections.length < 3) { // Usually requires 3+ legs
-                     const msg = `Stake Shield skipped: Requires 3+ legs (Current: ${selections.length}).`;
+                     const msg = t(`Stake Shield braucht mindestens 3 Tipps, hier sind es ${selections.length}.`, `Stake Shield needs at least 3 legs, this slip has ${selections.length}.`);
                      if (isStrict) {
-                        addLog(`${msg} Skipping bet (Strict Mode).`, 'warning');
+                        addLog(`${msg} ${t('Schein ausgelassen.', 'Slip skipped.')}`, 'warning');
                         useAutoBetStore.getState().bumpSkipped(1);
                         consecutiveFailures++;
                         continue;
                      } else {
-                        addLog(`${msg} Placing normal bet.`, 'warning');
+                        addLog(`${msg} ${t('Der Schein läuft ohne Shield.', 'The slip goes without shield.')}`, 'warning');
                      }
                      // Proceed without Shield (if not strict)
                 } else {
@@ -1032,36 +981,36 @@ export function useAutoBetEngine() {
                             stakeShieldEnabled = true;
                             stakeShieldProtectionLevel = bestOffer.legsThatCanLose;
                             stakeShieldOfferOdds = bestOffer.offerOdds;
-                            addLog(`Stake Shield applied: Protect against ${bestOffer.legsThatCanLose} losses (Desired: ${desiredLegs}). New Odds: ${bestOffer.offerOdds.toFixed(2)}`, 'info');
+                            addLog(t(`Stake Shield: ${bestOffer.legsThatCanLose} ${bestOffer.legsThatCanLose === 1 ? 'Tipp darf' : 'Tipps dürfen'} verlieren, neue Quote ${formatTimes(bestOffer.offerOdds)}`, `Stake Shield: ${bestOffer.legsThatCanLose} ${bestOffer.legsThatCanLose === 1 ? 'leg' : 'legs'} may lose, new odds ${formatTimes(bestOffer.offerOdds)}`), 'info');
                         } else {
-                            const msg = `Stake Shield unavailable (API mismatch/Quarter Lines). Desired: ${desiredLegs}.`;
+                            const msg = t('Für diesen Schein bietet Stake kein passendes Shield an.', 'Stake offers no matching shield for this slip.');
                             if (isStrict) {
-                                addLog(`${msg} Skipping bet (Strict Mode).`, 'warning');
+                                addLog(`${msg} ${t('Schein ausgelassen.', 'Slip skipped.')}`, 'warning');
                                 consecutiveFailures++;
                                 continue;
                             } else {
-                                addLog(`${msg} Placing normal bet.`, 'warning');
+                                addLog(`${msg} ${t('Der Schein läuft ohne Shield.', 'The slip goes without shield.')}`, 'warning');
                             }
                         }
                     } else {
-                         const msg = 'Stake Shield query returned no offers.';
+                         const msg = t('Für diesen Schein bietet Stake kein Shield an.', 'Stake offers no shield for this slip.');
                          if (isStrict) {
-                            addLog(`${msg} Skipping bet (Strict Mode).`, 'warning');
+                            addLog(`${msg} ${t('Schein ausgelassen.', 'Slip skipped.')}`, 'warning');
                             consecutiveFailures++;
                             continue;
                          } else {
-                            addLog(`${msg} Placing normal bet.`, 'warning');
+                            addLog(`${msg} ${t('Der Schein läuft ohne Shield.', 'The slip goes without shield.')}`, 'warning');
                          }
                     }
                 }
             } catch (shieldErr: any) {
-                const msg = `Error fetching Stake Shield offers: ${shieldErr.message}.`;
+                const msg = `${t('Shield-Angebote nicht geladen', 'Shield offers not loaded')} (${shieldErr.message}).`;
                 if (isStrict) {
-                    addLog(`${msg} Skipping bet (Strict Mode).`, 'warning');
+                    addLog(`${msg} ${t('Schein ausgelassen.', 'Slip skipped.')}`, 'warning');
                     consecutiveFailures++;
                     continue;
                 } else {
-                    addLog(`${msg} Placing normal bet.`, 'warning');
+                    addLog(`${msg} ${t('Der Schein läuft ohne Shield.', 'The slip goes without shield.')}`, 'warning');
                 }
             }
         }
@@ -1083,31 +1032,29 @@ export function useAutoBetEngine() {
         });
         const slipStakeUsd = sizing.stakeUsd;
         if (!(slipStakeUsd > 0)) {
-            addLog(`Skipping slip: ${sizing.note || 'stake is 0'}.`, 'warning');
+            addLog(`${t('Schein ausgelassen', 'Slip skipped')}: ${sizing.note || t('Einsatz ist 0', 'stake is 0')}.`, 'warning');
             useAutoBetStore.getState().bumpSkipped(1);
             consecutiveFailures++;
             continue;
         }
         const loopCryptoAmount = parseFloat((slipStakeUsd / loopExchangeRate).toFixed(8));
-        if (sizing.note) addLog(`Stake $${slipStakeUsd.toFixed(2)} (${sizing.note})`, 'info');
+        if (sizing.note) addLog(`${t('Einsatz', 'Stake')} ${formatUsd(slipStakeUsd)} (${sizing.note})`, 'info');
         if (slipStakeUsd !== minStakeUsd) {
             if (localAvailableBalance < loopCryptoAmount) {
-                addLog(`Insufficient balance for this slip: ${localAvailableBalance.toFixed(8)} < ${loopCryptoAmount} (${slipStakeUsd} USD)`, 'error');
+                addLog(noMoney(currentSettings.currency, localAvailableBalance * loopExchangeRate, slipStakeUsd), 'error');
                 stop();
                 return;
             }
-            const sizedLimitReason = riskLimitStopReason(currentSettings, {
-                sessionNetUsd: 0,
-                sessionInvestedUsd: useAutoBetStore.getState().investedUsd,
-                dailyStakedUsd: readDailyStakeUsd(),
-                nextStakeUsd: slipStakeUsd,
-            });
+            const sizedLimitReason = limitReason(currentSettings, slipStakeUsd);
             if (sizedLimitReason) {
-                addLog(`${sizedLimitReason} Stopping AutoBet.`, 'warning');
+                addLog(`${sizedLimitReason} ${t('AutoBet stoppt.', 'AutoBet stops.')}`, 'warning');
                 stop();
                 return;
             }
         }
+
+        // Während Shield und Einsatz geprüft wurden, kann „Stoppen“ gedrückt worden sein.
+        if (!active()) return;
 
         if (isDryRun) {
             placedBetsCount.current += 1;
@@ -1117,10 +1064,10 @@ export function useAutoBetEngine() {
             placedSlipSignatures.add(slipSignature(outcomeIds));
             addToExposure(outcomeCounts, outcomeIds.map(String));
             const legsText = selections
-              .map((s) => `${String(s.fixtureName || '').slice(0, 40)}: ${s.outcomeName} @ ${Number(s.odds).toFixed(2)}`)
+              .map((s) => `${String(s.fixtureName || '').slice(0, 40)}: ${s.outcomeName} ${formatTimes(Number(s.odds))}`)
               .join(' | ');
             addLog(
-              `DRY RUN #${placedBetsCount.current}/${maxBets}: ${selections.length} legs, odds ${(stakeShieldEnabled && stakeShieldOfferOdds ? stakeShieldOfferOdds : totalOdds).toFixed(2)}${stakeShieldEnabled ? ' (shield)' : ''} — ${legsText}`,
+              `${t('Übung', 'Practice')} ${placedBetsCount.current}/${maxBets}: ${t('Quote', 'odds')} ${formatTimes(stakeShieldEnabled && stakeShieldOfferOdds ? stakeShieldOfferOdds : totalOdds)}${stakeShieldEnabled ? ' (Shield)' : ''}, ${legsText}`,
               'success'
             );
             await new Promise((r) => setTimeout(r, 150));
@@ -1175,18 +1122,6 @@ export function useAutoBetEngine() {
                     setShieldOdds(betId, stakeShieldOfferOdds);
                 }
                 addActiveBet(betToAdd);
-            } else {
-                const betData = betRes.bet;
-                if (betData) {
-                    betPlaced = true;
-                    betId = betData.id;
-                    const betToAdd = { ...betData };
-                    if (stakeShieldEnabled && stakeShieldOfferOdds != null) {
-                        betToAdd.adjustments = { payoutMultiplier: stakeShieldOfferOdds };
-                        setShieldOdds(betId, stakeShieldOfferOdds);
-                    }
-                    addActiveBet(betToAdd);
-                }
             }
 
             if (betPlaced) {
@@ -1204,26 +1139,19 @@ export function useAutoBetEngine() {
                         shield: stakeShieldEnabled,
                     });
                 }
-                addLog(`Bet #${placedBetsCount.current}/${maxBets} placed successfully — ID: ${betId}`, 'success');
+                addLog(slipText(fillUpActive ? `${placedBetsCount.current}` : `${placedBetsCount.current}/${maxBets}`, selections.length, stakeShieldEnabled && stakeShieldOfferOdds ? stakeShieldOfferOdds : totalOdds, slipStakeUsd), 'success');
                 placedSlipSignatures.add(slipSignature(outcomeIds));
                 addToExposure(outcomeCounts, outcomeIds.map(String));
                 
                 // === Cover with Shield Logic ===
                 const coverLimitReason = currentSettings.coverWithShield
-                    ? riskLimitStopReason(currentSettings, {
-                        sessionNetUsd: 0,
-                        sessionInvestedUsd: useAutoBetStore.getState().investedUsd,
-                        dailyStakedUsd: readDailyStakeUsd(),
-                        nextStakeUsd: slipStakeUsd,
-                      })
+                    ? limitReason(currentSettings, slipStakeUsd)
                     : null;
                 if (coverLimitReason) {
-                    addLog(`Cover Bet skipped: ${coverLimitReason}`, 'warning');
+                    addLog(`${t('Ohne zweiten Schein', 'No second slip')}: ${coverLimitReason}`, 'warning');
                 }
                 if (currentSettings.coverWithShield && betPlaced && !coverLimitReason) {
                      try {
-                        addLog('Cover with Shield: Attempting to place duplicate shielded bet...', 'info');
-                        
                         // 1. Fetch Offers for the SAME selections
                         const shieldOutcomes = selections.map(s => ({
                             outcomeId: s.outcomeId,
@@ -1252,7 +1180,7 @@ export function useAutoBetEngine() {
                             }
                         }
                         
-                        if (coverShieldEnabled) {
+                        if (coverShieldEnabled && active()) {
                             const coverIdentifier = generateUUID();
                             const coverBetVariables = {
                                 amount: loopCryptoAmount,
@@ -1290,27 +1218,24 @@ export function useAutoBetEngine() {
                                         shield: true,
                                     });
                                 }
-                                addLog(
-                                  `Bet #${placedBetsCount.current}/${maxBets} placed successfully (Cover Shield) — ID: ${coverId}`,
-                                  'success'
-                                );
+                                addLog(`${slipText(`${placedBetsCount.current}`, selections.length, coverShieldOfferOdds || totalOdds, slipStakeUsd)} (Shield)`, 'success');
                             } else {
-                                addLog('Cover Bet skipped: API returned no bet object (Shield might be unavailable).', 'warning');
+                                addLog(t('Der zweite Schein mit Shield wurde nicht angenommen.', 'The second slip with shield was not accepted.'), 'warning');
                             }
-                        } else {
-                            addLog('Cover Bet skipped: No valid Stake Shield offer found.', 'warning');
+                        } else if (!coverShieldEnabled) {
+                            addLog(t('Für den zweiten Schein bietet Stake kein Shield an.', 'Stake offers no shield for the second slip.'), 'warning');
                         }
                         
                      } catch (coverErr: any) {
                          // User requested to simply skip if it fails, so we log as warning and continue
-                         addLog(`Cover Bet skipped (Error): ${coverErr.message}`, 'warning');
+                         addLog(`${t('Ohne zweiten Schein', 'No second slip')}: ${coverErr.message}`, 'warning');
                      }
                 }
                 // ==============================
 
                 await new Promise((r) => setTimeout(r, 250));
             } else {
-                addLog('Bet placement failed (API returned null or error)', 'error');
+                addLog(t('Stake hat den Schein nicht angenommen.', 'Stake did not accept the slip.'), 'error');
                 console.error('Bet placement response:', betRes);
                 consecutiveFailures++;
                 await new Promise(r => setTimeout(r, 2000));
@@ -1323,26 +1248,25 @@ export function useAutoBetEngine() {
               msg.includes('same bet') ||
               (msg.includes('wait') && msg.includes('5') && msg.includes('second'));
             if (isSameBetCooldown) {
-              addLog('Same-bet (API): neuer Zufalls-Schein – keine identische Kombination erneut.', 'warning');
+              addLog(t('Stake nimmt dieselbe Wette nicht so schnell hintereinander an. Weiter in 5 s.', 'Stake does not take the same bet again that quickly. Continuing in 5 s.'), 'warning');
+              consecutiveFailures++;
+              await new Promise((r) => setTimeout(r, 5000));
               continue;
             }
             const isActiveLimit = isActiveSportBetsLimitError(msg);
             if (isActiveLimit) {
                 const currentSettings = useAutoBetStore.getState().settings;
                 if (currentSettings.fillUp) {
-                    addLog(`Active bets limit (${ACTIVE_SPORT_BETS_MAX_TOTAL}, API). Fill Up: Waiting 1–3 min, then re-scanning...`, 'warning');
-                    scheduledActiveLimitRetry = true;
-                    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-                    const delayMs = 60000 + Math.random() * 120000;
-                    timeoutRef.current = setTimeout(processAutoBet, delayMs);
+                    addLog(t(`${ACTIVE_SPORT_BETS_MAX_TOTAL} Scheine sind offen. Nächster Versuch in 1 bis 3 min.`, `${ACTIVE_SPORT_BETS_MAX_TOTAL} slips are open. Next try in 1 to 3 min.`), 'warning');
+                    nextScanMs = 60000 + Math.random() * 120000;
                     return;
                 } else {
-                    addLog(`Active bets limit (${ACTIVE_SPORT_BETS_MAX_TOTAL}) reached. Stopping.`, 'error');
+                    addLog(t(`${ACTIVE_SPORT_BETS_MAX_TOTAL} Scheine sind offen, mehr erlaubt Stake nicht. AutoBet stoppt.`, `${ACTIVE_SPORT_BETS_MAX_TOTAL} slips are open, Stake allows no more. AutoBet stops.`), 'error');
                     stop();
                     return;
                 }
             }
-            addLog(`Error placing bet: ${err?.message || rawMsg}`, 'error');
+            addLog(`${t('Schein nicht gesetzt', 'Slip not placed')}: ${rawMsg}`, 'error');
             consecutiveFailures++;
             await new Promise((r) => setTimeout(r, 2000));
         }
@@ -1350,38 +1274,23 @@ export function useAutoBetEngine() {
       
       // If we finished the loop because we reached the target
       if (placedBetsCount.current >= settings.numberOfBets && (!settings.fillUp || settings.dryRun)) {
-          addLog(`Target number of bets reached (${settings.numberOfBets}). Stopping.`, 'success');
+          addLog(t(`${settings.numberOfBets} Scheine gesetzt, fertig.`, `${settings.numberOfBets} slips placed, done.`), 'success');
           stop();
           return; // Stop the cycle
       }
 
     } catch (err: any) {
-      addLog(`Error during AutoBet cycle: ${err.message}`, 'error');
+      addLog(`${t('Suchlauf abgebrochen', 'Scan aborted')}: ${err.message}`, 'error');
       console.error(err);
     } finally {
       processingRef.current = false;
       setIsProcessing(false);
-      if (useAutoBetStore.getState().isRunning && !scheduledActiveLimitRetry) {
-        timeoutRef.current = setTimeout(processAutoBet, 30000);
-      }
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+      // Nach Stoppen und schnellem Neustart geht es gleich mit dem neuen Lauf weiter.
+      if (useAutoBetStore.getState().isRunning) timeoutRef.current = setTimeout(processAutoBet, active() ? nextScanMs : 0);
     }
   }, [addLog, stop, addActiveBet, updateHeartbeat]);
-
-  useEffect(() => {
-    function onRuntimeEvent(ev: any) {
-      const detail = ev?.detail;
-      const source = String(detail?.eventSource || '');
-      const correlationId = String(detail?.correlationId || detail?.payload?.correlationId || '');
-      if (!source) return;
-      if (source.includes('sports.placeBet.error')) {
-        addRuntimeLog('Sports runtime error event captured.', source, correlationId, 'warning');
-      } else if (source.includes('sports.placeBet.success')) {
-        addRuntimeLog('Sports runtime success event captured.', source, correlationId, 'info');
-      }
-    }
-    window.addEventListener('sports-runtime-event', onRuntimeEvent);
-    return () => window.removeEventListener('sports-runtime-event', onRuntimeEvent);
-  }, [addRuntimeLog]);
 
   useEffect(() => {
     if (isRunning && !processingRef.current) {

@@ -28,21 +28,3 @@ export const FIRST_SLOT_WINS_DIR = path.join(app.getPath('userData'), 'slot-firs
 
 /** Vite Dev-Server-URL (via cross-env gesetzt) */
 export const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL'] as string | undefined;
-
-/** Proxy-URL-Whitelist für proxy-request – erlaubte Host-Präfixe */
-export const PROXY_ALLOWED_HOSTS = [
-  'https://d1oa92ndvzdrfz.cloudfront.net',
-  'https://rgs-social.hacksawgaming.com',
-  'https://static-live.hacksawgaming.com',
-  'https://stake.com',
-  'https://stake.bet',
-  'https://stake.eu',
-  'https://*.stake.com',
-  'https://*.stake.bet',
-  'https://*.stake.eu',
-  'https://*.cloudfront.net',
-  'https://*.hacksawgaming.com',
-  'https://*.bgaming-network.com',
-  'https://*.stake-engine.com',
-  'https://*.engine.io',
-] as const;

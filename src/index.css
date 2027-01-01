@@ -135,16 +135,16 @@
   --app-accent-glow: transparent;
 }
 
-[data-app-mode="logger"] {
-  --app-accent: #fb923c;
-  --app-accent-rgb: 251, 146, 60;
-  --app-accent-glow: transparent;
+* {
+  box-sizing: border-box;
 }
 
-* {
+/* Diese Regel liegt außerhalb der Tailwind-Ebenen und schaltet dort alle Abstände (p-*, m-*) ab.
+   Die bisherige Oberfläche ist darauf abgestimmt, in der neuen gelten die Abstände wieder. */
+:where(html:not([data-shell='pult'])) *,
+:where(html:not([data-shell='pult'])) {
   margin: 0;
   padding: 0;
-  box-sizing: border-box;
 }
 
 body {
@@ -210,54 +210,6 @@ a:focus-visible {
   box-shadow: var(--focus-ring);
 }
 
-/* Layout */
-.layout-container {
-  width: 100%;
-  max-width: 100%;
-  padding-left: 0 !important;
-  padding-right: 0 !important;
-}
-
-/* Responsive Grid System */
-.content-row {
-  display: flex;
-  gap: 1rem;
-  align-items: flex-start;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.sidebar-left {
-  flex-shrink: 0;
-  width: 200px;
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  overflow-y: auto;
-}
-
-.main-content {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: var(--space-5);
-  overflow-y: auto;
-}
-
-.sidebar-right {
-  flex-shrink: 0;
-  width: 180px;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  overflow-y: auto;
-}
-
 /* Scrollbar Styling */
 ::-webkit-scrollbar {
   width: 8px;
@@ -274,53 +226,6 @@ a:focus-visible {
   background: var(--text-muted);
 }
 
-/* Responsive Media Queries */
-@media (max-width: 1024px) {
-  .content-row {
-    flex-wrap: wrap;
-    overflow: visible; /* Allow wrap to expand height */
-  }
-  .sidebar-left {
-    width: 100%;
-    flex-direction: row;
-    flex-wrap: wrap;
-    overflow: visible;
-  }
-  .sidebar-left > div {
-    flex: 1;
-    min-width: 180px;
-  }
-  .sidebar-right {
-    width: 100%;
-    flex-direction: row;
-    flex-wrap: wrap;
-    order: 3; /* Move to bottom on tablets */
-  }
-  .main-content {
-    width: 100%;
-    min-height: 600px; /* Ensure space on tablet */
-    order: 2;
-  }
-}
-
-@media (max-width: 768px) {
-  .content-row {
-    flex-direction: column;
-  }
-  .sidebar-left {
-    flex-direction: column;
-  }
-  .sidebar-left > div {
-    width: 100%;
-  }
-  .sidebar-right {
-    flex-direction: column;
-  }
-  .main-content {
-    padding: var(--space-3);
-  }
-}
-
 /* Toast animation */
 @keyframes toast-in {
   from { opacity: 0; transform: translateX(-50%) translateY(1rem); }
@@ -329,28 +234,12 @@ a:focus-visible {
 .toast { animation: toast-in var(--transition-normal) ease-out; }
 
 /* Modal animation */
-@keyframes modal-overlay-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes modal-in {
-  from { opacity: 0; transform: scale(0.95); }
-  to { opacity: 1; transform: scale(1); }
-}
-.modal-overlay { animation: modal-overlay-in var(--transition-fast) ease-out; }
-.modal-content { animation: modal-in var(--transition-normal) ease-out; }
 
 /* Spinner */
 @keyframes spin { to { transform: rotate(360deg); } }
 
-@keyframes pulse-glow {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.7; }
-}
-.animate-pulse-glow { animation: pulse-glow 2s ease-in-out infinite; }
 
 /* Skeleton shimmer */
-@keyframes skeleton-shimmer {
-  0%, 100% { background-position: 200% 0; }
-  50% { background-position: -200% 0; }
-}
 
 @layer base {
   body {
@@ -380,7 +269,4 @@ a:focus-visible {
 }
 
 @layer utilities {
-  .text-shadow {
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
-  }
 }

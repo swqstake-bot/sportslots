@@ -124,11 +124,11 @@ describe('session risk', () => {
   it('stops on stop-loss, take-profit and stake caps', () => {
     const base = { sessionNetUsd: 0, sessionInvestedUsd: 0, dailyStakedUsd: 0, nextStakeUsd: 1 }
     expect(riskLimitStopReason({}, { ...base, sessionNetUsd: -1000 })).toBeNull()
-    expect(riskLimitStopReason({ stopLossUsd: 50 }, { ...base, sessionNetUsd: -50 })).toMatch(/Stop-loss/)
-    expect(riskLimitStopReason({ takeProfitUsd: 20 }, { ...base, sessionNetUsd: 25 })).toMatch(/Take-profit/)
-    expect(riskLimitStopReason({ sessionMaxInvestUsd: 10 }, { ...base, sessionInvestedUsd: 10 })).toMatch(/Session stake/)
+    expect(riskLimitStopReason({ stopLossUsd: 50 }, { ...base, sessionNetUsd: -50 })).toMatch(/Loss limit/)
+    expect(riskLimitStopReason({ takeProfitUsd: 20 }, { ...base, sessionNetUsd: 25 })).toMatch(/Profit target/)
+    expect(riskLimitStopReason({ sessionMaxInvestUsd: 10 }, { ...base, sessionInvestedUsd: 10 })).toMatch(/per session/)
     expect(riskLimitStopReason({ sessionMaxInvestUsd: 10 }, { ...base, sessionInvestedUsd: 9 })).toBeNull()
-    expect(riskLimitStopReason({ dailyStakeLimitUsd: 5 }, { ...base, dailyStakedUsd: 4.5 })).toMatch(/Daily stake/)
+    expect(riskLimitStopReason({ dailyStakeLimitUsd: 5 }, { ...base, dailyStakedUsd: 4.5 })).toMatch(/per day/)
   })
 })
 

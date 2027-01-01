@@ -22,14 +22,6 @@ const SLUG_KURATOR_GAME_QUERY = `query SlugKuratorGame($slug: String!) {
   }
 }`
 
-/**
- * Testet den Stake Access Token.
- * Im Electron App ist dies nicht nötig, da wir die Session Cookies nutzen.
- */
-export async function verifyStakeToken(accessToken) {
-  return { connected: true, config: {} }
-}
-
 async function lookupSlugKuratorGame(slug) {
   try {
     const res = await StakeApi.query(SLUG_KURATOR_GAME_QUERY, { slug })

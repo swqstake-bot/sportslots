@@ -2,6 +2,7 @@
  * Dice Runner — flat loss spins, stop on target multi hit, optional seed rotation, configurable delay.
  */
 
+import { hasStakeRate, missingRateMessage } from '../../../../../utils/stakeRate'
 import { placeDiceBet, rotateSeedPair } from '../../../api/stakeOriginalsBets'
 import { createVaultDeposit } from '../../../api/vaultApi'
 import { isFiatCurrency, isGoldCoinCurrency, isZeroDecimalCurrency } from '../../../utils/currencyMeta'
@@ -156,6 +157,10 @@ export async function runDiceRunner(
   usdRates?: Record<string, number>
 ): Promise<DiceRunnerEndReason> {
   const cur = (config.currency || 'usdc').toLowerCase()
+  if (!hasStakeRate(cur, usdRates)) {
+    callbacks.onLog?.(missingRateMessage(cur))
+    return 'error'
+  }
   const betUsd = Math.max(0.00000001, Number(config.betUsd) || 0.01)
   const twoPhase = config.twoPhaseHunt === true
   const huntMult = Math.max(1.01, Number(config.huntMultiplier) || Number(config.targetMultiplier) || 30)

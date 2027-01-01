@@ -52,7 +52,7 @@ describe('scrapeForumBets paging', () => {
     const r = await scrapeForumBets(URL_, 't', { ...OPTS, onProgress: (_d, _t, l) => labels.push(l) })
     expect(r.bets).toHaveLength(5)
     expect(r.problems).toEqual([])
-    expect(labels.some((l) => l.includes('Cloudflare-Prüfung auf Seite 2'))).toBe(true)
+    expect(labels.some((l) => l.includes('Cloudflare is checking page 2'))).toBe(true)
   })
 
   it('reports all remaining pages when the challenge is not solved, and reloads them', async () => {
@@ -72,7 +72,7 @@ describe('scrapeForumBets paging', () => {
     mockForum(async ({ url }) => (pageNo(url) === 3 ? { ok: false, error: 'ERR_TIMED_OUT', data: '' } : page(pageNo(url))))
     const r = await scrapeForumBets(URL_, 't', OPTS)
     expect(r.bets).toHaveLength(4)
-    expect(r.problems).toEqual([{ type: 'page', page: 3, where: 'Seite 3', message: 'ERR_TIMED_OUT' }])
+    expect(r.problems).toEqual([{ type: 'page', page: 3, where: 'Page 3', message: 'ERR_TIMED_OUT' }])
   })
 })
 

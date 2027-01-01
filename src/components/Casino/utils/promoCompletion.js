@@ -36,14 +36,6 @@ export function isPromotionCompleted(slug) {
   return getCompletedPromotionIds().has(key)
 }
 
-export function getPromotionCompletionHistory({ slug, limit = 200 } = {}) {
-  const list = readJson(PROMO_COMPLETION_HISTORY_KEY, [])
-  const rows = Array.isArray(list) ? list : []
-  const wanted = normalizeSlug(slug)
-  const filtered = wanted ? rows.filter((row) => normalizeSlug(row?.slug) === wanted) : rows
-  return filtered.slice(0, Math.max(1, Number(limit) || 200))
-}
-
 export function markPromotionCompleted(slug, payload = {}) {
   const key = normalizeSlug(slug)
   if (!key) return

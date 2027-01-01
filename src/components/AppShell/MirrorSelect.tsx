@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useStakeSiteStore } from '../../store/stakeSiteStore'
 import type { StakeMirrorState } from '../../electron'
+import { getT, useT } from '../../i18n/useT'
 
 const CUSTOM_OPTION = '__custom__'
 
@@ -12,11 +13,12 @@ interface MirrorSelectProps {
 
 function errorText(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error || '')
-  return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') || 'Could not switch mirror'
+  return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') || getT()('Mirror ließ sich nicht wechseln', 'Could not switch mirror')
 }
 
 /** Mirror-Domain der Classic-Plattform wählen (stake.com, stake.bet, stake3114.com, eigene Domains). */
 export function MirrorSelect({ onChanged }: MirrorSelectProps) {
+  const t = useT()
   const setStoreMirror = useStakeSiteStore(s => s.setMirror)
   const [state, setState] = useState<StakeMirrorState | null>(null)
   const [busy, setBusy] = useState(false)
@@ -30,7 +32,7 @@ export function MirrorSelect({ onChanged }: MirrorSelectProps) {
       setState(next)
       setStoreMirror(next.mirror)
     } catch {
-      setError('Mirror list unavailable')
+      setError(getT()('Mirror-Liste nicht verfügbar', 'Mirror list unavailable'))
     }
   }, [setStoreMirror])
 
@@ -85,7 +87,7 @@ export function MirrorSelect({ onChanged }: MirrorSelectProps) {
 
   return (
     <div className="workspace-mirror">
-      <label htmlFor="stake-mirror-select">Mirror domain</label>
+      <label htmlFor="stake-mirror-select">{t('Mirror-Domain', 'Mirror domain')}</label>
       <select
         id="stake-mirror-select"
         value={adding ? CUSTOM_OPTION : selected}
@@ -97,10 +99,10 @@ export function MirrorSelect({ onChanged }: MirrorSelectProps) {
           void apply(value)
         }}
       >
-        <option value="auto">Auto (stake.bet / stake.com)</option>
+        <option value="auto">{t('Automatisch (stake.bet / stake.com)', 'Auto (stake.bet / stake.com)')}</option>
         {state?.options.builtin.map(host => <option key={host} value={host}>{host}</option>)}
-        {state?.options.custom.map(host => <option key={host} value={host}>{host} (custom)</option>)}
-        <option value={CUSTOM_OPTION}>Add custom domain…</option>
+        {state?.options.custom.map(host => <option key={host} value={host}>{host} ({t('eigene', 'custom')})</option>)}
+        <option value={CUSTOM_OPTION}>{t('Eigene Domain hinzufügen…', 'Add custom domain…')}</option>
       </select>
       {adding && (
         <form className="workspace-mirror-add" onSubmit={submitCustom}>
@@ -109,15 +111,15 @@ export function MirrorSelect({ onChanged }: MirrorSelectProps) {
             value={draft}
             onChange={event => setDraft(event.target.value)}
             placeholder="example-mirror.com"
-            aria-label="Custom mirror domain"
+            aria-label={t('Eigene Mirror-Domain', 'Custom mirror domain')}
             autoFocus
             spellCheck={false}
           />
-          <button type="submit" className="workspace-button" disabled={busy || !draft.trim()}>Use</button>
+          <button type="submit" className="workspace-button" disabled={busy || !draft.trim()}>{t('Verwenden', 'Use')}</button>
         </form>
       )}
-      {state && <small>Active: {state.activeOrigin} · {state.valid ? 'signed in' : 'sign-in required (separate session per domain)'}</small>}
-      {isCustomSelected && <button type="button" className="workspace-text-button" onClick={() => void removeSelected()} disabled={busy}>Remove {selected} from list</button>}
+      {state && <small>{t('Aktiv', 'Active')}: {state.activeOrigin}, {state.valid ? t('angemeldet', 'signed in') : t('Anmeldung nötig, jede Domain hat ihre eigene', 'sign-in required, each domain has its own')}</small>}
+      {isCustomSelected && <button type="button" className="workspace-text-button" onClick={() => void removeSelected()} disabled={busy}>{t(`${selected} aus der Liste entfernen`, `Remove ${selected} from list`)}</button>}
       {error && <p className="workspace-inline-error" role="alert">{error}</p>}
     </div>
   )

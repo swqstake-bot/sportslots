@@ -1,4 +1,5 @@
 import { useSlotCatalogReload } from '../hooks/useSlots'
+import { useT } from '../../../i18n/useT'
 
 /**
  * „Slots aktualisieren“: startet einen kompletten Katalog-Scan (alle Kategorien + Provider) und
@@ -6,22 +7,23 @@ import { useSlotCatalogReload } from '../hooks/useSlots'
  * die Komponente kurz unmountet).
  */
 export function SlotCatalogReloadBar({ slotCount = 0 }) {
+  const t = useT()
   const { reload, reloading, progress, lastResult } = useSlotCatalogReload()
   const percent = Math.max(0, Math.min(100, Number(progress?.percent) || 0))
   const failed = progress?.phase === 'error'
   const finished = !reloading && progress?.phase === 'done' && lastResult
 
-  let status = `${slotCount} Slots im Katalog`
+  let status = t(`${slotCount} Slots im Katalog`, `${slotCount} slots in the catalog`)
   if (reloading) {
     const total = progress?.total || 0
     const done = progress?.done || 0
-    const where = progress?.phase === 'groups' ? 'Kategorien' : 'Provider'
+    const where = progress?.phase === 'groups' ? t('Kategorien', 'categories') : t('Anbieter', 'providers')
     status = `${done}/${total || '…'} ${where} · ${progress?.slots || 0} Slots`
     if (progress?.current) status += ` · ${progress.current}`
   } else if (failed) {
-    status = `Fehler: ${progress?.error || 'unbekannt'}`
+    status = `${t('Fehler', 'Error')}: ${progress?.error || t('unbekannt', 'unknown')}`
   } else if (finished) {
-    status = `${lastResult.added > 0 ? `+${lastResult.added} neue Slots` : 'Keine neuen Slots'} · ${lastResult.total} gesamt`
+    status = `${lastResult.added > 0 ? t(`${lastResult.added} neue Slots`, `${lastResult.added} new slots`) : t('Keine neuen Slots', 'No new slots')}, ${lastResult.total} ${t('insgesamt', 'in total')}`
   }
 
   return (
@@ -42,7 +44,7 @@ export function SlotCatalogReloadBar({ slotCount = 0 }) {
           type="button"
           onClick={() => void reload()}
           disabled={reloading}
-          title="Kompletten Slot-Katalog von Stake neu laden (alle Kategorien und Provider)"
+          title={t('Alle Slots von Stake neu laden (alle Kategorien und Anbieter)', 'Reload all slots from Stake (every category and provider)')}
           style={{
             padding: '0.35rem 0.75rem',
             borderRadius: 'var(--radius-md)',
@@ -56,7 +58,7 @@ export function SlotCatalogReloadBar({ slotCount = 0 }) {
             whiteSpace: 'nowrap',
           }}
         >
-          {reloading ? `Aktualisiere… ${percent}%` : 'Slots aktualisieren'}
+          {reloading ? `${t('Lädt', 'Loading')} ${percent} %` : t('Slots neu laden', 'Reload slots')}
         </button>
         <span
           style={{
@@ -76,7 +78,7 @@ export function SlotCatalogReloadBar({ slotCount = 0 }) {
       {(reloading || finished) && (
         <div
           role="progressbar"
-          aria-label="Slot-Katalog wird aktualisiert"
+          aria-label={t('Slots werden neu geladen', 'Reloading slots')}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={percent}

@@ -3,6 +3,7 @@
  * value = Minor Units (Cent, Satoshi, etc.)
  * Fiat: /100, Crypto: unverändert
  */
+import { numberLocale } from '../../../i18n/useT'
 import {
   FIAT_CURRENCIES,
   ZERO_DECIMAL_CURRENCIES,
@@ -37,7 +38,7 @@ export function formatAmount(value, currencyCode) {
   const factor = getMinorFactor(curr)
   const displayValue = factor > 0 ? n / factor : n
   const digits = getDisplayFractionDigits(curr)
-  return displayValue.toLocaleString('de-DE', {
+  return displayValue.toLocaleString(numberLocale(), {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   })
@@ -52,12 +53,12 @@ export function formatAmount(value, currencyCode) {
 export function formatBetLabel(value, currencyCode, opts = {}) {
   const divisor = opts?.displayDivisor
   const formatted = divisor
-    ? (Number(value) / divisor).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    ? (Number(value) / divisor).toLocaleString(numberLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     : formatAmount(value, currencyCode)
   const label = getCurrencyLabel(currencyCode)
   if (!label) return String(value)
   if (label === 'EUR') return `${formatted} €`
-  if (['USD', 'USDC', 'USDT'].includes(label)) return `$${formatted}`
+  if (['USD', 'USDC', 'USDT'].includes(label)) return numberLocale() === 'de-DE' ? `${formatted} $` : `$${formatted}`
   return `${formatted} ${label}`
 }
 
@@ -92,7 +93,7 @@ export function formatChallengeAmount(value, currencyCode) {
   const curr = (currencyCode || 'usd').toLowerCase()
   const maxDec = isZeroDecimalCurrency(curr) ? 0 : (['btc', 'eth', 'ltc', 'doge'].includes(curr) ? 8 : 4)
   const minDec = n >= 1 || n === 0 ? 2 : (n >= 0.01 ? 2 : 4)
-  return n.toLocaleString('de-DE', {
+  return n.toLocaleString(numberLocale(), {
     minimumFractionDigits: Math.min(minDec, maxDec),
     maximumFractionDigits: maxDec,
   })

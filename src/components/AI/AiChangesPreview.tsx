@@ -1,115 +1,75 @@
-import { useMemo, useState } from 'react';
-import { useAutoBetStore } from '../../store/autoBetStore';
-import { useProfilesStore } from '../../store/profilesStore';
-import { buildSettingsUpdate, checkChanges, formatPatchValue, type ProposedChange } from '../../utils/aiSettingsPatch';
-
-interface Props {
-  changes: ProposedChange[];
-  sportSlugs?: string[];
-  /** Offer "Apply & save as profile" with this suggested name. */
-  profileName?: string;
-}
+import { useMemo, useState } from 'react'
+import { useT } from '../../i18n/useT'
+import { useAutoBetStore } from '../../store/autoBetStore'
+import { useProfilesStore } from '../../store/profilesStore'
+import { buildSettingsUpdate, checkChanges, formatPatchValue, type ProposedChange } from '../../utils/aiSettingsPatch'
 
 /**
- * Before/after list of AI-proposed AutoBet changes. Safe changes start checked; risky ones (looser limits,
- * higher stakes, dry run off) are red and unchecked. Nothing changes until the user clicks Apply.
+ * Vorschläge der KI mit Vorher und Nachher. Lockerere Grenzen, höhere Einsätze und echtes Setzen sind rot und
+ * nicht angehakt. Es gilt erst etwas nach dem Klick auf „Übernehmen“.
  */
-export function AiChangesPreview({ changes, sportSlugs, profileName }: Props) {
-  const settings = useAutoBetStore((s) => s.settings);
-  const updateSettings = useAutoBetStore((s) => s.updateSettings);
-  const isRunning = useAutoBetStore((s) => s.isRunning);
-  const saveProfile = useProfilesStore((s) => s.saveProfile);
-  const setLastLoaded = useProfilesStore((s) => s.setLastLoaded);
+export function AiChangesPreview({ changes, sportSlugs, profileName }: {
+  changes: ProposedChange[]
+  sportSlugs?: string[]
+  /** Vorgeschlagener Name, um das Ergebnis auch als Profil zu sichern */
+  profileName?: string
+}) {
+  const t = useT()
+  const settings = useAutoBetStore((s) => s.settings)
+  const isRunning = useAutoBetStore((s) => s.isRunning)
+  // Stand beim Eintreffen der Antwort, damit die Liste beim Bearbeiten nicht springt.
+  const [base] = useState(settings)
+  const checked = useMemo(() => checkChanges(changes, base, { sportSlugs }), [changes, base, sportSlugs])
+  const [selected, setSelected] = useState<Record<string, boolean>>(() => Object.fromEntries(checked.map((c) => [c.field, c.valid && !c.unchanged && !c.risky])))
+  const [name, setName] = useState(profileName || '')
+  const [done, setDone] = useState('')
 
-  // Checked against the settings at the time the answer arrived, so the list does not jump while editing.
-  const [baseSettings] = useState(settings);
-  const checked = useMemo(() => checkChanges(changes, baseSettings, { sportSlugs }), [changes, baseSettings, sportSlugs]);
-  const [selected, setSelected] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(checked.map((c) => [c.field, c.valid && !c.unchanged && !c.risky]))
-  );
-  const [name, setName] = useState(profileName || '');
-  const [done, setDone] = useState<string | null>(null);
-
-  const actionable = checked.filter((c) => c.valid && !c.unchanged);
-  if (checked.length === 0) return <p className="ai-muted">No settings changes proposed.</p>;
+  if (checked.length === 0) return <p className="kit-note">{t('Die KI schlägt keine Änderung vor.', 'The AI proposes no change.')}</p>
+  const usable = checked.filter((c) => c.valid && !c.unchanged)
+  const picked = usable.filter((c) => selected[c.field])
 
   const apply = (asProfile: boolean) => {
-    const current = useAutoBetStore.getState().settings;
-    const picked = checked.filter((c) => selected[c.field]);
-    const update = buildSettingsUpdate(picked, current);
-    if (Object.keys(update).length === 0) return;
-    updateSettings(update);
-    if (asProfile && name.trim()) {
-      saveProfile(name.trim(), { autoBet: { ...current, ...update, enabled: false } });
-      setLastLoaded('autobet', name.trim());
-      setDone(`Applied ${picked.length} change(s) and saved profile "${name.trim()}".`);
-    } else {
-      setDone(`Applied ${picked.length} change(s).`);
+    const current = useAutoBetStore.getState().settings
+    const update = buildSettingsUpdate(picked, current)
+    if (Object.keys(update).length === 0) return
+    useAutoBetStore.getState().updateSettings(update)
+    if (asProfile) {
+      const profiles = useProfilesStore.getState()
+      profiles.saveProfile(name.trim(), { autoBet: { ...current, ...update, enabled: false } })
+      profiles.setLastLoaded('autobet', name.trim())
     }
-  };
-
-  const pickedCount = actionable.filter((c) => selected[c.field]).length;
+    setDone(asProfile ? t(`Übernommen und als „${name.trim()}“ gesichert.`, `Applied and saved as “${name.trim()}”.`) : t('Übernommen.', 'Applied.'))
+  }
 
   return (
-    <div className="ai-changes">
-      <table className="ai-changes-table">
-        <thead>
-          <tr>
-            <th aria-label="Apply" />
-            <th>Setting</th>
-            <th>Now</th>
-            <th>Proposed</th>
-            <th>Why</th>
-          </tr>
-        </thead>
-        <tbody>
-          {checked.map((c) => (
-            <tr key={c.field} className={`${c.risky ? 'is-risky' : ''} ${!c.valid ? 'is-invalid' : ''}`.trim()}>
-              <td>
-                <input
-                  type="checkbox"
-                  aria-label={`Apply ${c.label}`}
-                  disabled={!c.valid || c.unchanged || Boolean(done)}
-                  checked={Boolean(selected[c.field])}
-                  onChange={(e) => setSelected((s) => ({ ...s, [c.field]: e.target.checked }))}
-                />
-              </td>
-              <td>{c.label}</td>
-              <td className="ai-mono">{formatPatchValue(c.before)}</td>
-              <td className="ai-mono">
-                {c.valid ? formatPatchValue(c.after) : '—'}
-                {c.risky && <span className="ai-risk-tag">{c.riskNote}</span>}
-                {!c.valid && <span className="ai-invalid-tag">ignored: {c.problem}</span>}
-                {c.unchanged && <span className="ai-muted"> (already set)</span>}
-              </td>
-              <td>{c.reason}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {checked.some((c) => c.risky) && (
-        <p className="ai-text-warn">Red rows loosen a limit, raise the stake or turn real betting on. They are not selected; tick them only if you want that.</p>
-      )}
-      {done ? (
-        <p className="ai-text-ok">{done}</p>
-      ) : actionable.length > 0 ? (
-        <div className="ai-actions">
-          <button type="button" className="sports-secondary-btn" disabled={pickedCount === 0} onClick={() => apply(false)}>
-            Apply {pickedCount} change(s)
-          </button>
+    <div>
+      <div className="kit-scroll">
+        <table className="kit-table ai-changes">
+          <thead><tr><th>{t('Einstellung', 'Setting')}</th><th>{t('Jetzt', 'Now')}</th><th>{t('Vorschlag', 'Proposal')}</th><th className="is-left">{t('Warum', 'Why')}</th></tr></thead>
+          <tbody>
+            {checked.map((c) => (
+              <tr key={c.field}>
+                <td><label className="kit-tick"><input type="checkbox" disabled={!c.valid || c.unchanged || !!done} checked={!!selected[c.field]} onChange={(event) => setSelected((old) => ({ ...old, [c.field]: event.target.checked }))} />{c.label}</label></td>
+                <td>{formatPatchValue(c.before)}</td>
+                <td>{c.valid ? formatPatchValue(c.after) : '—'}{c.unchanged && <small>{t('steht schon so', 'already set')}</small>}</td>
+                <td className="is-left">{c.riskNote && <strong className="is-down">{c.riskNote}. </strong>}{c.problem && <strong>{t('Geht nicht', 'Not possible')}: {c.problem}. </strong>}{c.reason}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {done ? <p className="kit-alert is-soft">{done}</p> : usable.length > 0 && (
+        <div className="kit-bar ai-apply">
+          <button type="button" className="pult-btn is-primary" disabled={picked.length === 0} onClick={() => apply(false)}>{t(`${picked.length} übernehmen`, `Apply ${picked.length}`)}</button>
           {profileName !== undefined && (
             <>
-              <input className="ai-profile-name" value={name} placeholder="Profile name" onChange={(e) => setName(e.target.value)} />
-              <button type="button" className="sports-secondary-btn" disabled={pickedCount === 0 || !name.trim()} onClick={() => apply(true)}>
-                Apply & save as profile
-              </button>
+              <input type="text" value={name} aria-label={t('Name des Profils', 'Profile name')} placeholder={t('Name des Profils', 'Profile name')} onChange={(event) => setName(event.target.value)} />
+              <button type="button" className="pult-btn" disabled={picked.length === 0 || !name.trim()} onClick={() => apply(true)}>{t('Übernehmen und als Profil sichern', 'Apply and save as profile')}</button>
             </>
           )}
-          {isRunning && <span className="ai-muted">AutoBet is running: some changes apply on the next scan.</span>}
+          {isRunning && <p className="kit-note">{t('AutoBet läuft gerade. Änderungen gelten ab dem nächsten Suchlauf.', 'AutoBet is running. Changes apply from the next scan.')}</p>}
         </div>
-      ) : (
-        <p className="ai-muted">Nothing to apply.</p>
       )}
     </div>
-  );
+  )
 }

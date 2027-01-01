@@ -141,7 +141,7 @@ export async function runAutoWagerGc(
   let knownIntervalMs: number | null = null
 
   const formatReadyClock = (readyAt: number) =>
-    new Date(readyAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    new Date(readyAt).toLocaleTimeString('de-DE')
 
   /**
    * After a failed claim: arm hard wait from VipMeta next-claim ETA when known.

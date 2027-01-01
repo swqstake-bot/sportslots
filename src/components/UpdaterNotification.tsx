@@ -1,8 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
+import { useT } from '../i18n/useT';
+import { formatPercent } from './Pult/pultFormat';
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
 
 export function UpdaterNotification() {
+    const t = useT();
     const [status, setStatus] = useState<'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error' | 'rate-limited'>('idle');
     const [progress, setProgress] = useState<number>(0);
     const [info, setInfo] = useState<any>(null);
@@ -34,12 +37,12 @@ export function UpdaterNotification() {
         });
 
         // Delay first check — GitHub 429s if we hit the API right after install/download.
-        const t = setTimeout(triggerCheck, 45_000);
+        const first = setTimeout(triggerCheck, 45_000);
         // Then check periodically so long-running sessions see new releases
         intervalRef.current = setInterval(triggerCheck, CHECK_INTERVAL_MS);
 
         return () => {
-            clearTimeout(t);
+            clearTimeout(first);
             if (intervalRef.current) clearInterval(intervalRef.current);
             if (typeof unsubscribe === 'function') unsubscribe();
         };
@@ -56,79 +59,44 @@ export function UpdaterNotification() {
 
     if (status === 'idle' || status === 'checking' || status === 'not-available' || status === 'rate-limited') return null;
 
+    const retry = () => {
+        setStatus('checking');
+        setErrorMsg('');
+        triggerCheck();
+    };
+
     return (
-        <div className="fixed bottom-4 right-4 bg-[#1a2c38] border border-[#2f4553] p-4 rounded-lg shadow-lg z-50 w-80 animate-fade-in">
-            <h3 className={`font-bold mb-2 flex items-center gap-2 ${status === 'error' ? 'text-red-500' : 'text-white'}`}>
-                {status !== 'error' && <span className="w-2 h-2 bg-[#00e701] rounded-full animate-pulse"></span>}
-                {status === 'error' ? 'Update Error' : 'Update Available'}
-            </h3>
-            
+        <section className="kit update-card" role="status">
             {status === 'available' && (
-                <div className="text-sm text-[#b1bad3]">
-                    <p>Found v{info?.version}</p>
-                    <div className="text-[10px] mt-1 text-gray-500">
-                        Current: v{(window as any).electronAPI.version || '1.0.1'}
-                    </div>
-                    <button 
-                        onClick={handleDownload}
-                        className="mt-3 w-full bg-[#00e701] hover:bg-[#00c501] text-[#0f212e] font-bold py-2 rounded text-sm transition-colors"
-                    >
-                        Download Update
-                    </button>
-                </div>
+                <>
+                    <h2>{t(`Version ${info?.version ?? ''} ist da`, `Version ${info?.version ?? ''} is available`)}</h2>
+                    <p>{t(`Du hast ${window.electronAPI.version || '—'}. Laufende Bots laufen beim Laden weiter.`, `You have ${window.electronAPI.version || '—'}. Running bots keep going during the download.`)}</p>
+                    <button type="button" className="pult-btn is-primary" onClick={handleDownload}>{t('Herunterladen', 'Download')}</button>
+                </>
             )}
-
             {status === 'downloading' && (
-                <div className="space-y-2">
-                    <div className="flex justify-between text-xs text-[#b1bad3]">
-                        <span>Downloading...</span>
-                        <span>{Math.round(progress)}%</span>
-                    </div>
-                    <div className="w-full bg-[#0f212e] rounded-full h-1.5">
-                        <div 
-                            className="bg-[#00e701] h-1.5 rounded-full transition-all duration-300"
-                            style={{ width: `${progress}%` }}
-                        ></div>
-                    </div>
-                </div>
+                <>
+                    <h2>{t('Update wird geladen', 'Downloading update')}</h2>
+                    <progress max={100} value={progress} aria-label={t('Fortschritt', 'Progress')} />
+                    <p>{formatPercent(Math.round(progress))}</p>
+                </>
             )}
-
             {status === 'downloaded' && (
-                <div className="space-y-3">
-                    <p className="text-sm text-[#b1bad3]">Update ready to install!</p>
-                    <button 
-                        onClick={handleRestart}
-                        className="w-full bg-[#00e701] hover:bg-[#00c501] text-[#0f212e] font-bold py-2 rounded text-sm transition-colors"
-                    >
-                        Restart & Install
-                    </button>
-                </div>
+                <>
+                    <h2>{t('Update ist bereit', 'Update is ready')}</h2>
+                    <p>{t('Der Neustart beendet alle laufenden Bots.', 'Restarting stops all running bots.')}</p>
+                    <button type="button" className="pult-btn is-primary" onClick={handleRestart}>{t('Neu starten und installieren', 'Restart and install')}</button>
+                </>
             )}
             {status === 'error' && (
-                <div className="text-sm text-red-500 space-y-3">
-                    <div>
-                        <p>Update failed.</p>
-                        {errorMsg && (
-                          <p className="text-[10px] mt-1 text-red-400 break-words line-clamp-4 max-h-16 overflow-hidden">
-                            {errorMsg}
-                          </p>
-                        )}
-                        <p className="text-[10px] mt-2 text-[#b1bad3]">
-                            Often a temporary GitHub CDN issue. Retry, or reinstall from the releases page.
-                        </p>
-                    </div>
-                    <button
-                        onClick={() => {
-                            setStatus('checking');
-                            setErrorMsg('');
-                            triggerCheck();
-                        }}
-                        className="w-full bg-[#2f4553] hover:bg-[#3d5a6c] text-white font-bold py-2 rounded text-sm transition-colors"
-                    >
-                        Retry Update Check
-                    </button>
-                </div>
+                <>
+                    <h2>{t('Update hat nicht geklappt', 'Update failed')}</h2>
+                    <p>{t('Kurz nach einer neuen Version ist das normal, weil sie noch hochgeladen wird. Versuch es in ein paar Minuten noch einmal.', 'This is normal shortly after a release, while it is still being uploaded. Try again in a few minutes.')}</p>
+                    {errorMsg && <details><summary>{t('Meldung ansehen', 'Show message')}</summary><p>{errorMsg.slice(0, 300)}</p></details>}
+                    <button type="button" className="pult-btn" onClick={retry}>{t('Noch einmal versuchen', 'Try again')}</button>
+                </>
             )}
-        </div>
+            {status !== 'downloading' && <button type="button" className="pult-btn is-quiet" onClick={() => setStatus('idle')}>{t('Später', 'Later')}</button>}
+        </section>
     );
 }

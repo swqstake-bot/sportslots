@@ -1,9 +1,10 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AppBrandMark } from '../../../AppShell/AppBrandMark'
 import { APP_NAME, APP_TAGLINE } from '../../../../constants/branding'
 import { useStakeSiteStore } from '../../../../store/stakeSiteStore'
 import { useUiStore } from '../../../../store/uiStore'
 import { CasinoTopNav } from './CasinoTopNav'
+import { useT } from '../../../../i18n/useT'
 
 interface CasinoShellProps {
   error: string
@@ -28,7 +29,12 @@ export function CasinoShell({
   onLogin,
   children,
 }: CasinoShellProps) {
+  const t = useT()
   const sessionOk = Boolean(token)
+  // Nach der ersten Anmeldung bleibt der Inhalt stehen, auch wenn die Sitzung kurz wegbricht:
+  // sonst gingen laufende Bots und ihre Anzeige verloren.
+  const [hadSession, setHadSession] = useState(sessionOk)
+  if (sessionOk && !hadSession) setHadSession(true)
   const preferredSite = useStakeSiteStore((s) => s.preferredSite)
   const showToast = useUiStore((s) => s.showToast)
   const loginLabel = preferredSite === 'eu' ? 'Login Stake.eu' : 'Login with Stake'
@@ -113,10 +119,10 @@ export function CasinoShell({
             </div>
           </header>
           <main className="casino-shell-main animate-in fade-in duration-500">
-            {slotsLoading && token && (
-              <p className="text-[0.7rem] text-[var(--text-muted)] mb-2">Loading slots…</p>
+            {slotsLoading && token && mode !== 'originals' && (
+              <p className="text-[0.7rem] text-[var(--text-muted)] mb-2">{t('Slots werden geladen', 'Loading slots')}…</p>
             )}
-            {!sessionOk ? (
+            {!sessionOk && (
               <section className="app-login-empty">
                 <AppBrandMark size={56} />
                 <h2>Welcome to {APP_NAME}</h2>
@@ -125,9 +131,8 @@ export function CasinoShell({
                   {loginLabel}
                 </button>
               </section>
-            ) : (
-              <section className="casino-content-frame">{children}</section>
             )}
+            {hadSession && <section className="casino-content-frame" hidden={!sessionOk}>{children}</section>}
           </main>
         </div>
       </div>

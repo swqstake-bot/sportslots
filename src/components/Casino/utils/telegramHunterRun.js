@@ -2,6 +2,10 @@
  * Gleiche Session-/Spin-Logik wie AutoChallengeHunter.startChallengeRun, für Telegram-Synthetic-Challenges.
  * Dependency Injection statt React-Closures.
  */
+import { getT } from '../../../i18n/useT'
+import { missingRateMessage } from '../../../utils/stakeRate'
+import { formatNet, formatTarget, formatTimes, formatUsd } from '../../Pult/pultFormat'
+import { reachedLimit } from './hunterRules'
 import { getProvider } from '../api/providers'
 import { fetchCurrencyRates } from '../api/stakeChallenges'
 import {
@@ -84,7 +88,9 @@ function sortTargetCandidatesForProbe(allowedList, rates, minBetUsd, preferred) 
 const SESSION_PROBE_DELAY_MS = 400
 /** Soft per-run gap; account-wide ~8/s is waitCasinoAccountPace before each placeBet. */
 export const HUNTER_SPIN_DELAY_MS = 0
-export const HUNTER_SPIN_ERROR_RETRY_MS = 0
+/** Nach Spin-Fehlern immer länger warten und nach etwa neun Minuten ohne Erfolg aufgeben. */
+export const HUNTER_MAX_SPIN_ERRORS = 60
+export const hunterErrorRetryMs = (errorsInRow) => Math.min(10_000, 250 * errorsInRow)
 const AUTO_PROBE_EXCLUDED_CURRENCIES = new Set(['usdc', 'usdt'])
 const DIRECT_ORIGINALS_SLUGS = new Set(['packs', 'dice', 'limbo', 'mines', 'plinko', 'keno'])
 
@@ -218,17 +224,17 @@ function finalizeTelegramTargetHit({
   multi,
   roundId,
   log,
-  logLine,
+  hitText,
   appendBet,
   persistChallengeHitRecord,
 }) {
-  log(logLine)
+  log(...hitText)
   const shareId = formatStakeShareBetId(roundId)
   if (shareId) {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(shareId).catch(() => {})
     }
-    log(`Bet-ID in Zwischenablage: ${shareId}`)
+    log(`Bet-ID in der Zwischenablage: ${shareId}`, `Bet ID copied: ${shareId}`)
   }
   const cc = (parsed.currencyCode || tCurr || 'usd').toUpperCase()
   appendBet(
@@ -267,8 +273,8 @@ export async function runTelegramChallengeSession(ctx) {
     sourceCurrency,
     targetCurrency,
     autoOptimalTargetCurrency,
-    stopLoss,
-    stopProfit,
+    /** Liefert die aktuellen Grenzen, damit Änderungen auch während eines Laufs gelten. */
+    getLimits,
     runnersRef,
     setActiveRuns,
     setTotalSessionStats,
@@ -291,15 +297,25 @@ export async function runTelegramChallengeSession(ctx) {
   const gName = challenge.gameName || challenge.game?.name || gSlug
   const prizeParts = formatPrizeParts(challenge)
 
-  runnersRef.current[challengeId] = { stop: false }
+  // Eigene Referenz: „Entfernen“, „Zurücksetzen“ und ein Neustart derselben Challenge tauschen den Eintrag aus,
+  // der alte Lauf muss trotzdem enden.
+  const runner = { stop: false }
+  runnersRef.current[challengeId] = runner
+  const patchRun = (patch) => {
+    if (runnersRef.current[challengeId] !== runner) return
+    setActiveRuns((prev) => {
+      const run = prev[challengeId]
+      if (!run) return prev
+      return { ...prev, [challengeId]: { ...run, ...(typeof patch === 'function' ? patch(run) : patch) } }
+    })
+  }
   setActiveRuns((prev) => ({
     ...prev,
     [challengeId]: {
       status: 'running',
       spins: 0,
-      wagered: 0,
-      won: 0,
-      balance: 0,
+      wageredUsd: 0,
+      wonUsd: 0,
       currentBet: 0,
       slotName: slot.name,
       slotSlug: gSlug,
@@ -314,11 +330,11 @@ export async function runTelegramChallengeSession(ctx) {
   }))
 
   if (challenge.originalsOpenEnded) {
-    const hint = challenge.originalsObjective ? ` — ${challenge.originalsObjective}` : ''
-    log(`Telegram-Hunter: ${gName} (Originals Challenge – kein festes Multi-Ziel; Stop: Limit / manuell)${hint}`)
+    const hint = challenge.originalsObjective ? ` ${challenge.originalsObjective}` : ''
+    log(`${gName} gestartet, ohne festes Ziel.${hint}`, `${gName} started, no fixed target.${hint}`)
     notifyChallengeStart(gName || gSlug, null)
   } else {
-    log(`Telegram-Hunter: ${gName} (Ziel: ${challenge.targetMultiplier}×)`)
+    log(`${gName} gestartet, Ziel ${formatTarget(challenge.targetMultiplier)}.`, `${gName} started, target ${formatTarget(challenge.targetMultiplier)}.`)
     notifyChallengeStart(gName || gSlug, challenge.targetMultiplier)
   }
 
@@ -326,7 +342,7 @@ export async function runTelegramChallengeSession(ctx) {
     const isDirectOriginals = DIRECT_ORIGINALS_SLUGS.has(String(gSlug || '').toLowerCase())
     const isPacksOriginal = String(gSlug || '').toLowerCase() === 'packs'
     const provider = isDirectOriginals ? null : await getProvider(slot.providerId)
-    if (!provider && !isDirectOriginals) throw new Error(`Kein Provider für ${slot.providerId}`)
+    if (!provider && !isDirectOriginals) throw new Error(getT()(`Anbieter ${slot.providerId} wird nicht unterstützt`, `Provider ${slot.providerId} is not supported`))
 
     let sCurr = String(sourceCurrency || 'usdc').toLowerCase()
     const providerId = isPacksOriginal ? 'stakeEngine' : slot.providerId || 'stakeEngine'
@@ -360,9 +376,6 @@ export async function runTelegramChallengeSession(ctx) {
       rate = getRateForCurrency(rates, coin) || 1
       const computed = computeBetFromMinBetAndSession(session, coin, rate, minBetUsd)
       betAmount = computed.betAmount
-      log(
-        `EU currency: ${coin.toUpperCase()}; effektiv ~$${computed.usdAt.toFixed(2)} (Min $${minBetUsd})`
-      )
     } else if (isDirectOriginals) {
       // Originals direkt per Stake GraphQL: immer in Source-Währung setzen (echte Wallet-Balance),
       // sonst kann ein "insufficientBalance" auftreten, wenn z.B. USD gewählt ist,
@@ -370,12 +383,9 @@ export async function runTelegramChallengeSession(ctx) {
       tCurr = sCurr
       session = { betLevels: [] }
       rate = getRateForCurrency(rates, tCurr)
-      if (!rate) throw new Error(`Kein Kurs für ${tCurr.toUpperCase()}`)
+      if (!rate) throw new Error(missingRateMessage(tCurr))
       const computed = computeBetFromMinBetAndSession(session, tCurr, rate, minBetUsd)
       betAmount = computed.betAmount
-      log(
-        `Originals direct currency: ${sCurr.toUpperCase()} -> ${tCurr.toUpperCase()} (immer Source); effektiv ~$${computed.usdAt.toFixed(2)} (Min $${minBetUsd})`
-      )
     }
 
     if (!isEuSite && autoOptimalTargetCurrency && !isDirectOriginals) {
@@ -405,36 +415,30 @@ export async function runTelegramChallengeSession(ctx) {
       const probeLimit = ordered.length
       let bestProbe = null
 
-      for (let i = 0; i < probeLimit; i++) {
+      for (let i = 0; i < probeLimit && !runner.stop; i++) {
         if (i > 0) await new Promise((res) => setTimeout(res, SESSION_PROBE_DELAY_MS))
         const cand = ordered[i]
         const r = getRateForCurrency(probeRates, cand)
         if (!r) continue
         try {
-          log(`Session-Probe: ${sCurr.toUpperCase()} -> ${cand.toUpperCase()}…`)
           const sess = await provider.startSession(accessToken, slot.slug, sCurr, cand)
           const { betAmount: ba, usdAt } = computeBetFromMinBetAndSession(sess, cand, r, minBetUsd)
           if (!bestProbe || usdAt < bestProbe.usdAt - 1e-9) {
             bestProbe = { session: sess, tCurr: cand, rate: r, betAmount: ba, usdAt }
           }
         } catch (e) {
-          log(`Probe ${cand.toUpperCase()}: ${e?.message || e}`)
+          log(`${gName} in ${cand.toUpperCase()} nicht spielbar: ${e?.message || e}`, `${gName} not playable in ${cand.toUpperCase()}: ${e?.message || e}`)
         }
       }
 
       if (bestProbe) {
         tCurr = bestProbe.tCurr
         rate = bestProbe.rate
-        log(
-          `Zielwährung auto: ${tCurr.toUpperCase()} — effektiv ~$${bestProbe.usdAt.toFixed(2)} (Min $${minBetUsd})`
-        )
-        if (probeLimit > 1) {
+        if (probeLimit > 1 && !runner.stop) {
           await new Promise((res) => setTimeout(res, SESSION_PROBE_DELAY_MS))
-          log(`Session für ${tCurr.toUpperCase()} nach Proben neu starten (gültig für Spins)…`)
           session = await provider.startSession(accessToken, slot.slug, sCurr, tCurr)
           const recomputed = computeBetFromMinBetAndSession(session, tCurr, rate, minBetUsd)
           betAmount = recomputed.betAmount
-          log(`Einsatz nach frischer Session: ~$${recomputed.usdAt.toFixed(2)} USD`)
         } else {
           session = bestProbe.session
           betAmount = bestProbe.betAmount
@@ -442,55 +446,41 @@ export async function runTelegramChallengeSession(ctx) {
       }
     }
 
-    if (!session) {
+    if (!session && !runner.stop) {
       tCurr = preferredTarget
-      log(`Starte Session: ${sCurr.toUpperCase()} -> ${tCurr.toUpperCase()}…`)
       session = await provider.startSession(accessToken, slot.slug, sCurr, tCurr)
       rate = getRateForCurrency(rates, tCurr)
-      if (!rate) throw new Error(`Kein Kurs für ${tCurr.toUpperCase()}`)
+      if (!rate) throw new Error(missingRateMessage(tCurr))
       const computed = computeBetFromMinBetAndSession(session, tCurr, rate, minBetUsd)
       betAmount = computed.betAmount
-      log(`Effektiver MinBet in USD: ~$${computed.usdAt.toFixed(2)} (Ziel: $${minBetUsd})`)
     }
 
-    log(`Einsatz: ${formatAmount(betAmount, tCurr)} ${tCurr.toUpperCase()} (Min: $${minBetUsd})`)
-    setActiveRuns((prev) => ({
-      ...prev,
-      [challengeId]: {
-        ...prev[challengeId],
-        currentBet: betAmount,
-        runCurrency: tCurr,
-      },
-    }))
+    if (!runner.stop) {
+      const stake = `${formatAmount(betAmount, tCurr)} ${tCurr.toUpperCase()}`
+      log(`${gName} spielt mit ${stake}, verlangt sind ${formatUsd(minBetUsd)}.`, `${gName} plays ${stake}, required is ${formatUsd(minBetUsd)}.`)
+      patchRun({ currentBet: betAmount, runCurrency: tCurr })
+    }
 
     let casesBetIdentity = String(casesBetIdentifier || '').trim()
     if (gSlug === 'packs' && !casesBetIdentity) {
-      log('Packs/Cases: „Identifier“ fehlt — in Stake DevTools → Network → casesBet → variables kopieren (identifier).')
-      throw new Error('casesBet: identifier fehlt')
+      throw new Error(getT()('Für Packs fehlt der Identifier. Trag ihn rechts unter „Packs und Cases“ ein.', 'Packs needs the identifier. Enter it on the right under “Packs and cases”.'))
     }
 
     let stopReason = null
     let targetHit = false
     let spinSeq = 0
-    while (!runnersRef.current[challengeId]?.stop) {
-      const total = totalStatsRef.current
-      const net = total.won - total.lost
-      if (stopLoss > 0 && total.lost >= stopLoss) {
-        log(`Stop Loss: $${total.lost.toFixed(2)} – alle Läufe stoppen, Auto-Start aus, Warteschlange leer.`)
-        Object.keys(runnersRef.current).forEach((id) => {
-          if (runnersRef.current[id]) runnersRef.current[id].stop = true
-        })
+    let spinErrorsInRow = 0
+    while (!runner.stop) {
+      const net = totalStatsRef.current.won - totalStatsRef.current.lost
+      const limit = reachedLimit(net, getLimits())
+      if (limit) {
+        log(
+          limit === 'stop_loss' ? `Verlustgrenze erreicht (${formatNet(net)}), alles gestoppt.` : `Gewinnziel erreicht (${formatNet(net)}), alles gestoppt.`,
+          limit === 'stop_loss' ? `Loss limit reached (${formatNet(net)}), everything stopped.` : `Profit target reached (${formatNet(net)}), everything stopped.`
+        )
+        for (const other of Object.values(runnersRef.current)) if (other) other.stop = true
         onSessionStopLimit?.()
-        stopReason = 'stop_loss'
-        break
-      }
-      if (stopProfit > 0 && net >= stopProfit) {
-        log(`Stop Profit: $${net.toFixed(2)} – alle Läufe stoppen, Auto-Start aus, Warteschlange leer.`)
-        Object.keys(runnersRef.current).forEach((id) => {
-          if (runnersRef.current[id]) runnersRef.current[id].stop = true
-        })
-        onSessionStopLimit?.()
-        stopReason = 'stop_profit'
+        stopReason = limit
         break
       }
 
@@ -499,10 +489,14 @@ export async function runTelegramChallengeSession(ctx) {
         let parsed
         let win
         let safeMulti
+        let netSpinUsd
+        let wageredUsd
 
         if (isDirectOriginals) {
           const amountFloat = toUnits(betAmount, tCurr)
           await waitCasinoAccountPace()
+          // Während des Wartens gestoppt: diesen Spin nicht mehr setzen.
+          if (runner.stop) break
           const directBet = await placeDirectOriginalsBet(
             gSlug,
             amountFloat,
@@ -513,11 +507,11 @@ export async function runTelegramChallengeSession(ctx) {
               casesBetDifficulty,
             }
           )
-          if (!directBet) throw new Error('Originals: keine gültige Bet-Antwort')
+          if (!directBet) throw new Error(getT()('Keine gültige Antwort von Stake', 'No valid answer from Stake'))
           const stakeRet = Number(directBet.amount)
           const payoutRet = Number(directBet.payout)
           if (!Number.isFinite(stakeRet) || !Number.isFinite(payoutRet)) {
-            throw new Error('Originals: ungültige Bet-Antwort')
+            throw new Error(getT()('Ungültige Antwort von Stake', 'Invalid answer from Stake'))
           }
           data = {
             statusCode: 0,
@@ -530,9 +524,9 @@ export async function runTelegramChallengeSession(ctx) {
           }
           parsed = parseBetResponse(data, betAmount)
           win = parsed.winAmount || 0
-          const wageredUsd = toUnits(betAmount, tCurr) * rate
+          wageredUsd = toUnits(betAmount, tCurr) * rate
           const payoutUsd = payoutRet * rate
-          const netSpinUsd = payoutUsd - wageredUsd
+          netSpinUsd = payoutUsd - wageredUsd
           setTotalSessionStats((t) => ({
             wagered: t.wagered + wageredUsd,
             won: t.won + Math.max(0, netSpinUsd),
@@ -548,6 +542,8 @@ export async function runTelegramChallengeSession(ctx) {
           }
         } else {
           await waitCasinoAccountPace()
+          // Während des Wartens gestoppt: diesen Spin nicht mehr setzen.
+          if (runner.stop) break
           const result = await provider.placeBet(session, betAmount, false, false)
           const { data: d, nextSeq, session: updatedSession } = result || {}
           data = d
@@ -555,9 +551,9 @@ export async function runTelegramChallengeSession(ctx) {
 
           parsed = data ? parseBetResponse(data, betAmount) : { winAmount: 0, balance: null }
           win = parsed.winAmount || 0
-          const wageredUsd = toUnits(betAmount, tCurr) * rate
+          wageredUsd = toUnits(betAmount, tCurr) * rate
           const payoutUsd = toUnits(win, tCurr) * rate
-          const netSpinUsd = payoutUsd - wageredUsd
+          netSpinUsd = payoutUsd - wageredUsd
           setTotalSessionStats((t) => ({
             wagered: t.wagered + wageredUsd,
             won: t.won + Math.max(0, netSpinUsd),
@@ -578,18 +574,14 @@ export async function runTelegramChallengeSession(ctx) {
           })
         }
 
-        setActiveRuns((prev) => ({
-          ...prev,
-          [challengeId]: {
-            ...prev[challengeId],
-            spins: prev[challengeId].spins + 1,
-            wagered: prev[challengeId].wagered + betAmount,
-            won: prev[challengeId].won + win,
-            balance: parsed.balance,
-            bestMultiRun: Math.max(prev[challengeId].bestMultiRun ?? 0, safeMulti),
-          },
+        patchRun((run) => ({
+          spins: run.spins + 1,
+          wageredUsd: run.wageredUsd + wageredUsd,
+          wonUsd: run.wonUsd + netSpinUsd,
+          bestMultiRun: Math.max(run.bestMultiRun ?? 0, safeMulti),
         }))
         spinSeq += 1
+        spinErrorsInRow = 0
 
         const multi = safeMulti
         const resolvedRoundId = resolveTelegramBetRoundId(data, parsed.roundId)
@@ -631,7 +623,7 @@ export async function runTelegramChallengeSession(ctx) {
             multi,
             roundId: resolvedRoundId,
             log,
-            logLine: `ORIGINALS PACKS: Aufgabe erfüllt (state.cards / Bet-ID). Multi ${multi.toFixed(2)}×`,
+            hitText: [`${gName}: Aufgabe erfüllt mit ${formatTimes(multi)}.`, `${gName}: task completed with ${formatTimes(multi)}.`],
             appendBet,
             persistChallengeHitRecord,
           })
@@ -657,7 +649,7 @@ export async function runTelegramChallengeSession(ctx) {
             multi,
             roundId: resolvedRoundId,
             log,
-            logLine: `ZIEL ERREICHT! ${multi.toFixed(2)}× (Ziel: ${challenge.targetMultiplier}×)`,
+            hitText: [`${gName}: Ziel erreicht mit ${formatTimes(multi)}.`, `${gName}: target hit with ${formatTimes(multi)}.`],
             appendBet,
             persistChallengeHitRecord,
           })
@@ -667,7 +659,8 @@ export async function runTelegramChallengeSession(ctx) {
         await new Promise((r) => setTimeout(r, HUNTER_SPIN_DELAY_MS))
       } catch (e) {
         const msg = String(e?.message || '')
-        log(`Spin-Fehler: ${msg}`)
+        log(`${gName}: Spin fehlgeschlagen. ${msg}`, `${gName}: spin failed. ${msg}`)
+        spinErrorsInRow += 1
         const msgLower = msg.toLowerCase()
         if (
           e?.insufficientBalance ||
@@ -677,7 +670,7 @@ export async function runTelegramChallengeSession(ctx) {
           /\bcode\s*[=:]?\s*10\b/.test(msgLower) ||
           (msgLower.includes('unable to create bet') && msgLower.includes('balance'))
         ) {
-          log('Guthaben reicht nicht – Telegram-Hunter stoppt alle Läufe.')
+          log('Das Guthaben reicht nicht, alles gestoppt.', 'Balance too low, everything stopped.')
           Object.keys(runnersRef.current).forEach((id) => {
             if (runnersRef.current[id]) runnersRef.current[id].stop = true
           })
@@ -685,23 +678,22 @@ export async function runTelegramChallengeSession(ctx) {
           stopReason = 'insufficient_balance'
           break
         }
-        await new Promise((r) => setTimeout(r, HUNTER_SPIN_ERROR_RETRY_MS))
+        if (spinErrorsInRow >= HUNTER_MAX_SPIN_ERRORS) {
+          log(`${gName}: ${spinErrorsInRow} Fehler hintereinander, Lauf beendet.`, `${gName}: ${spinErrorsInRow} errors in a row, run ended.`)
+          stopReason = 'failed'
+          break
+        }
+        await new Promise((r) => setTimeout(r, hunterErrorRetryMs(spinErrorsInRow)))
       }
     }
 
-    log('Run beendet.')
+    log(`${gName} beendet.`, `${gName} ended.`)
     const status = challenge.completedAt ? 'completed' : targetHit ? 'target_hit' : stopReason || 'stopped'
-    setActiveRuns((prev) => ({
-      ...prev,
-      [challengeId]: { ...prev[challengeId], status },
-    }))
+    patchRun({ status })
   } catch (e) {
-    log(`Start-Fehler: ${e.message}`)
-    setActiveRuns((prev) => ({
-      ...prev,
-      [challengeId]: { ...prev[challengeId], status: 'failed' },
-    }))
+    log(`${gName} konnte nicht starten. ${e.message}`, `${gName} could not start. ${e.message}`)
+    patchRun({ status: 'failed' })
   } finally {
-    delete runnersRef.current[challengeId]
+    if (runnersRef.current[challengeId] === runner) delete runnersRef.current[challengeId]
   }
 }

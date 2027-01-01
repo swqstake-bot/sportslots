@@ -6,6 +6,7 @@ import { MIN_TURBO_FIRE_INTERVAL_MS } from '../engine/turboConfig'
 import { runProfile } from '../profileRunner/runProfile'
 import { loadWorkbenchSettings } from '../workbench/workbenchStorage'
 import type { ScriptSessionStats } from './scriptSessionStats'
+import { getT } from '../../../../../i18n/useT'
 
 export interface ScriptRunCallbacks {
   onLog?: (msg: string) => void
@@ -31,7 +32,9 @@ export interface ScriptRunCallbacks {
 }
 
 /** Extrahiert aus Script-Variablen (game = 'keno', initialBetSize = 0.01, etc.). Pro Variable zählt die erste Übereinstimmung. */
-export function extractConfigFromScript(scriptText: string): Record<string, unknown> {
+export function extractConfigFromScript(source: string): Record<string, unknown> {
+  // Auskommentierte Zeilen gelten nicht.
+  const scriptText = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)(\/\/|--).*$/gm, '$1')
   const opts: Record<string, unknown> = {}
   const patterns: [RegExp, string][] = [
     [/game\s*=\s*['"]([^'"]+)['"]/, 'game'],
@@ -39,9 +42,9 @@ export function extractConfigFromScript(scriptText: string): Record<string, unkn
     [/betSize\s*=\s*([\d.]+)/, 'betSize'],
     [/risk\s*=\s*['"]([^'"]+)['"]/, 'risk'],
     [/divider\s*=\s*(\d+)/, 'divider'],
-    [/stopOnProfit\s*=\s*(\d+)/, 'stopOnProfit'],
-    [/stopOnLoss\s*=\s*(\d+)/, 'stopOnLoss'],
-    [/stopOnTotalWagered\s*=\s*(\d+)/, 'stopOnTotalWagered'],
+    [/stopOnProfit\s*=\s*([\d.]+)/, 'stopOnProfit'],
+    [/stopOnLoss\s*=\s*([\d.]+)/, 'stopOnLoss'],
+    [/stopOnTotalWagered\s*=\s*([\d.]+)/, 'stopOnTotalWagered'],
     [/onWin\s*=\s*['"]([^'"]+)['"]/, 'onWin'],
     [/onLoss\s*=\s*['"]([^'"]+)['"]/, 'onLoss'],
     [/b2bTakeProfitAfterWins\s*=\s*(\d+)/, 'b2bTakeProfitAfterWins'],
@@ -273,7 +276,7 @@ export function runProfileJson(
     if (!options || typeof options !== 'object') return null
     return runProfileSession(options as Record<string, unknown>, currency, callbacks, usdRates, accessToken, defaults)
   } catch {
-    callbacks.onLog?.('Ungültiges Profil-JSON.')
+    callbacks.onLog?.(getT()('Das Profil ist kein gültiges JSON.', 'The profile is not valid JSON.'))
     return null
   }
 }
@@ -291,7 +294,7 @@ export function runScriptAsProfile(
 ): (() => void) | null {
   const options = extractConfigFromScript(scriptText)
   if (!options.game) {
-    callbacks.onLog?.('Im Script wurde kein game= gefunden.')
+    callbacks.onLog?.(getT()('Im Skript fehlt die Zeile game=.', 'The script has no game= line.'))
     return null
   }
   if (!options.initialBetSize && !options.betSize) options.initialBetSize = 0.01

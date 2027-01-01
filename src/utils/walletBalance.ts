@@ -1,6 +1,7 @@
 import { StakeApi } from '../api/client'
 import { Queries } from '../api/queries'
 import { useUserStore, type UserBalance } from '../store/userStore'
+import { formatAmount, formatUsd } from '../components/Pult/pultFormat'
 import { convertToUsd, getMinorFactor, normalizeCurrencyCode } from './monetaryContract'
 
 export const WALLET_BALANCE_POLL_MS = 5000
@@ -22,10 +23,7 @@ export function formatWalletBalanceAmount(amount: number, currency: string): str
   const curr = normalizeCurrencyCode(currency)
   const factor = getMinorFactor(curr)
   const digits = factor === 1 ? 0 : factor === 100 ? 2 : 8
-  return Number(amount || 0).toLocaleString('en-US', {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  })
+  return formatAmount(Number(Number(amount || 0).toFixed(digits)), digits)
 }
 
 export function formatWalletBalanceUsdLine(
@@ -35,10 +33,7 @@ export function formatWalletBalanceUsdLine(
 ): string {
   const usdConv = convertToUsd(amount, currency, 'major', usdRates)
   if (usdConv.usdAmount != null && Number.isFinite(usdConv.usdAmount)) {
-    return `≈ $${usdConv.usdAmount.toLocaleString('en-US', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`
+    return `≈ ${formatUsd(usdConv.usdAmount)}`
   }
-  return '≈ $—'
+  return '≈ — $'
 }

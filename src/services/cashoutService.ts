@@ -128,8 +128,11 @@ const LEG_CLOSED_STATUSES = [
 ];
 
 function isLegClosed(o: any): boolean {
-  const s = (o?.outcome?.status ?? o?.market?.status ?? o?.status ?? '').toString().toLowerCase();
-  return LEG_CLOSED_STATUSES.some((closed) => s.includes(closed) || s === closed);
+  // Jede Angabe zählt: ein gewonnener Tipp steht oft noch in einem offenen Markt.
+  return [o?.status, o?.outcome?.status, o?.market?.status].some((status) => {
+    const s = String(status ?? '').toLowerCase();
+    return LEG_CLOSED_STATUSES.some((closed) => s.includes(closed));
+  });
 }
 
 /**
@@ -164,8 +167,11 @@ export function isSuccessfulFinishedBet(bet: SportBet): boolean {
   return false;
 }
 
-/** Finished-Tab: Won / Lost / Cashout */
-export function finishedBetBucket(bet: SportBet): 'won' | 'lost' | 'cashout' {
+const VOID_STATUSES = new Set(['cancelled', 'cancelpending', 'void', 'refunded']);
+
+/** Ausgang eines fertigen Scheins. Stornierte zählen nicht als verloren. */
+export function finishedBetBucket(bet: SportBet): 'won' | 'lost' | 'cashout' | 'void' {
+  if (VOID_STATUSES.has(String(bet.status ?? '').toLowerCase())) return 'void';
   if (isCashoutBetStatus(bet)) return 'cashout';
   if (isSuccessfulFinishedBet(bet)) return 'won';
   return 'lost';

@@ -76,33 +76,3 @@ export function deleteProfile(name: string, gameSlug: string): OriginalsProfileV
 export function exportProfileJson(profile: OriginalsProfileV2): string {
   return JSON.stringify(profile, null, 2)
 }
-
-export function importOriginalsProfileJson(text: string, gameSlug?: string): OriginalsProfileV2 {
-  const parsed = JSON.parse(text) as Record<string, unknown>
-  const defaultGame = normalizeGame(gameSlug)
-  if (parsed.options && typeof parsed.options === 'object') {
-    const options = parsed.options as OriginalsWorkbenchOptions
-    return {
-      name: String(parsed.name || 'Imported'),
-      options: { ...options, game: normalizeGame(options.game || defaultGame) },
-      notes: parsed.notes != null ? String(parsed.notes) : undefined,
-      favorite: Boolean(parsed.favorite),
-      loadOnStart: Boolean(parsed.loadOnStart),
-    }
-  }
-  // Reference flat profile shape (game + bet fields at root)
-  if (parsed.game || parsed.initialBetSize != null || parsed.betSize != null) {
-    const { name, favorite, loadOnStart, notes, game, ...opts } = parsed
-    return {
-      name: String(name || 'Imported'),
-      options: { ...(opts as OriginalsWorkbenchOptions), game: normalizeGame(String(game || defaultGame)) },
-      favorite: Boolean(favorite),
-      loadOnStart: Boolean(loadOnStart),
-      notes: notes != null ? String(notes) : undefined,
-    }
-  }
-  return {
-    name: 'Imported',
-    options: { ...(parsed as OriginalsWorkbenchOptions), game: defaultGame },
-  }
-}

@@ -39,7 +39,7 @@ export function GlobalToast() {
       className="fixed z-[10000] border shadow-none font-medium cursor-pointer"
       style={{
         right: '0.85rem',
-        bottom: '0.85rem',
+        bottom: 'var(--toast-bottom, 0.85rem)',
         left: 'auto',
         maxWidth: '22rem',
         padding: '0.42rem 0.7rem',

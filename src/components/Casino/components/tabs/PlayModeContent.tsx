@@ -15,10 +15,31 @@ import { useStakeSiteStore } from '../../../../store/stakeSiteStore'
 import { useUiStore } from '../../../../store/uiStore'
 import { isEuGoldCoinCode } from '../../constants/currencies'
 import { PROVIDERS } from '../../constants/providers'
+import { clearRun, setRunNet, setRunStop } from '../../../../engine/runControls'
+import { PultSlotWall } from '../../../Pult/PultSlotWall'
+import { PultSlotToolbar } from '../../../Pult/PultSlotToolbar'
+import { PultAddSlot } from '../../../Pult/PultAddSlot'
 
 const SlotControl = SlotControlJS as any
 const STATS_FILTER_KEY = 'slotbot_workbench_stats_filter'
 const WORKSPACE_VIEW_KEY = 'slotbot_workbench_view_v1'
+
+/** Katalogeintrag je Slug: fällt ein Slot aus der neu geladenen Liste, bleibt ein laufender trotzdem stehen. */
+const knownSlots = new Map<string, any>()
+
+function resolveSlots(instances: CasinoSlotInstance[], webSlots: any[]): Map<string, any> {
+  const wanted = new Set(instances.map((inst) => inst.slug))
+  const out = new Map<string, any>()
+  for (const slot of webSlots) {
+    if (!wanted.has(slot.slug)) continue
+    out.set(slot.slug, slot)
+    knownSlots.set(slot.slug, slot)
+  }
+  for (const slug of wanted) {
+    if (!out.has(slug) && knownSlots.has(slug)) out.set(slug, knownSlots.get(slug))
+  }
+  return out
+}
 
 interface PlayModeContentProps {
   webSlots: any[]
@@ -55,6 +76,7 @@ interface PlayModeContentProps {
   onStopInstance?: (instanceId: string) => void
   handleApplyFirstSlotSettings: () => void
   getSlotControlRef: (instanceId: string) => any
+  getSlotControl: (instanceId: string) => any
   handlePlayLogUpdate: () => void
   challengeHandoff?: { instanceId: string; gameName: string; targetMultiplier?: number } | null
   onDismissChallengeHandoff?: () => void
@@ -95,12 +117,17 @@ export function PlayModeContent(props: PlayModeContentProps) {
     onStopInstance,
     handleApplyFirstSlotSettings,
     getSlotControlRef,
+    getSlotControl,
     handlePlayLogUpdate,
     challengeHandoff,
     onDismissChallengeHandoff,
   } = props
   const preferredSite = useStakeSiteStore((s) => s.preferredSite)
   const isEuGoldCoins = preferredSite === 'eu'
+  const isPult = useUiStore((s) => s.shell === 'pult')
+  /** Seitenfach in der Pult-Ansicht: Einstellungen des aktiven Slots oder „Slot hinzufügen“. */
+  const [drawer, setDrawer] = useState<'settings' | 'add' | null>(null)
+  const slotsBySlug = useMemo(() => resolveSlots(selectedSlotInstances, webSlots), [selectedSlotInstances, webSlots])
   const [activeInstanceId, setActiveInstanceId] = useState('')
   const [preferredView, setPreferredView] = useState<SlotWorkspaceView | null>(() => {
     try {
@@ -141,6 +168,7 @@ export function PlayModeContent(props: PlayModeContentProps) {
     setActiveInstanceId(id)
     setStatsFilterId(id)
     setPreferredView('focus')
+    setDrawer('settings')
   }, [])
 
   useEffect(() => {
@@ -158,6 +186,7 @@ export function PlayModeContent(props: PlayModeContentProps) {
       setActiveInstanceId(focusRequest.instanceId)
       setStatsFilterId(focusRequest.instanceId)
       setPreferredView('focus')
+      setDrawer('settings')
     })
     return () => { cancelled = true }
   }, [focusRequest, instanceIds])
@@ -165,13 +194,19 @@ export function PlayModeContent(props: PlayModeContentProps) {
     for (const id of publishedSessionIds.current) {
       if (!instanceIds.includes(id.slice('slot-'.length))) {
         removeWorkspaceSession(id)
+        clearRun(id)
         publishedSessionIds.current.delete(id)
       }
     }
   }, [instanceIds])
   useEffect(() => {
     const published = publishedSessionIds.current
-    return () => { for (const id of published) removeWorkspaceSession(id) }
+    return () => {
+      for (const id of published) {
+        removeWorkspaceSession(id)
+        clearRun(id)
+      }
+    }
   }, [])
 
   // Derive valid activeInstanceId during render to avoid setState in effect
@@ -223,9 +258,13 @@ export function PlayModeContent(props: PlayModeContentProps) {
       const detail = payload.isStarting ? 'Opening the slot session.' : payload.error || (payload.isSpinning && !payload.isRunning ? 'Finishing the current spin.' : undefined)
       if ((payload.isRunning || payload.isSpinning || payload.isStarting || payload.error || previous) && (previous?.state !== state || previous.label !== label || previous.currency !== currency || previous.detail !== detail)) {
         publishedSessionIds.current.add(workspaceId)
+        setRunStop(workspaceId, () => getSlotControl(id)?.stopRun?.())
         publishWorkspaceSession({ id: workspaceId, source: 'slots', label, state, currency, detail,
           updatedAt: Date.now(), destination: { view: 'casino', casinoMode: 'play', slotInstanceId: id },
         })
+      }
+      if (publishedSessionIds.current.has(workspaceId)) {
+        setRunNet(workspaceId, payload.stats?.spins ? (Number(payload.stats.totalWon) - Number(payload.stats.totalWagered)) / 100 : null)
       }
     }
     setSessionsById((prev) => {
@@ -243,18 +282,23 @@ export function PlayModeContent(props: PlayModeContentProps) {
         prevRow.error === payload.error &&
         prevRow.currencyRates === payload.currencyRates &&
         prevRow.sessionBetsDeduped === payload.sessionBetsDeduped &&
-        prevRow.stats === payload.stats
+        prevRow.stats === payload.stats &&
+        prevRow.autospinCount === payload.autospinCount &&
+        prevRow.autospinProgress === payload.autospinProgress &&
+        prevRow.betUnset === payload.betUnset &&
+        prevRow.wantedBetUsd === payload.wantedBetUsd &&
+        prevRow.canStepBet === payload.canStepBet
       ) {
         return prev
       }
       return { ...prev, [id]: payload }
     })
-  }, [instanceNumbers.byId])
+  }, [instanceNumbers.byId, getSlotControl])
 
   const workbenchInstances = useMemo(
     () =>
       selectedSlotInstances.map((inst, index) => {
-        const slot = webSlots.find((s: any) => s.slug === inst.slug)
+        const slot = slotsBySlug.get(inst.slug)
         const provider = (PROVIDERS as Record<string, { name?: string }>)[String(slot?.providerId || '')]
         return {
           id: inst.id,
@@ -266,7 +310,7 @@ export function PlayModeContent(props: PlayModeContentProps) {
           providerName: provider?.name || slot?.providerName || undefined,
         }
       }),
-    [selectedSlotInstances, webSlots, sessionsById, instanceNumbers.byId]
+    [selectedSlotInstances, slotsBySlug, sessionsById, instanceNumbers.byId]
   )
 
   useEffect(() => {
@@ -277,6 +321,7 @@ export function PlayModeContent(props: PlayModeContentProps) {
       setActiveInstanceId(id)
       setStatsFilterId(id)
       setPreferredView('focus')
+      setDrawer('settings')
     })
     const t = window.setTimeout(() => {
       document.getElementById(`slot-wb-instance-${id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
@@ -449,6 +494,55 @@ export function PlayModeContent(props: PlayModeContentProps) {
     </>
   )
 
+  const closeDrawer = useCallback(() => setDrawer(null), [])
+  const startInstance = useCallback((id: string) => {
+    const control = getSlotControl(id)
+    if (control) void control.startAutospin()
+  }, [getSlotControl])
+  const stopInstance = useCallback((id: string) => getSlotControl(id)?.stopRun?.(), [getSlotControl])
+  const stepInstanceBet = useCallback((id: string, direction: 1 | -1) => getSlotControl(id)?.stepBet?.(direction), [getSlotControl])
+
+  const pultToolbar = isPult && (
+    <PultSlotToolbar
+      instances={workbenchInstances}
+      sessionsById={sessionsById}
+      getSlotControl={getSlotControl}
+      slotSets={slotSets}
+      loadedSetId={loadedSetId}
+      onLoadSet={handleLoadSet}
+      onDeleteSet={handleDeleteSet}
+      onSaveSet={() => setSaveSlotSetOpen(true)}
+      onExportSets={handleExportSets}
+      onImportSets={handleImportSets}
+      onCopyFirst={handleApplyFirstSlotSettings}
+    />
+  )
+  const pultWall = isPult && (
+    <PultSlotWall
+      instances={workbenchInstances}
+      sessionsById={sessionsById}
+      openId={drawer === 'settings' ? activeInstanceId : ''}
+      addOpen={drawer === 'add'}
+      onStart={startInstance}
+      onStop={stopInstance}
+      onStepBet={stepInstanceBet}
+      onOpenSettings={openInstanceControls}
+      onRemove={handleRemoveInstance}
+      onAdd={() => setDrawer((open) => (open === 'add' ? null : 'add'))}
+    />
+  )
+  const addPanel = isPult && drawer === 'add' && (
+    <PultAddSlot
+      slots={webSlots}
+      loading={slotsLoading}
+      favorites={favorites}
+      selectedSlugs={selectedSlugs}
+      onAdd={handleAddInstance}
+      onToggleFavorite={handleToggleFavorite}
+      onClose={closeDrawer}
+    />
+  )
+
   return (
     <div className="slot-play-page">
       {challengeHandoff ? (
@@ -468,7 +562,7 @@ export function PlayModeContent(props: PlayModeContentProps) {
           </button>
         </div>
       ) : null}
-      {hasSelection ? (
+      {isPult ? null : hasSelection ? (
         <details className="slot-selection-drawer">
           <summary>
             Add or change slots <span>{selectedSlotInstances.length} selected</span><span aria-hidden>▾</span>
@@ -481,24 +575,25 @@ export function PlayModeContent(props: PlayModeContentProps) {
         <SectionCard>{selectionBody}</SectionCard>
       )}
 
-      {hasSelection && (
+      {(hasSelection || isPult) && (
         <SlotWorkbench
+          pult={isPult ? { drawer, onCloseDrawer: closeDrawer, addPanel } : undefined}
           instances={workbenchInstances}
           activeInstanceId={activeInstanceId || workbenchInstances[0]?.id || ''}
           onActiveInstanceChange={openInstanceControls}
           view={workspaceView}
           onViewChange={setPreferredView}
           onRemoveInstance={handleRemoveInstance}
-          fleet={fleetBar}
-          stats={
+          fleet={isPult ? pultToolbar : fleetBar}
+          stats={isPult ? null : (
             <SlotWorkbenchStatsPanel
               instances={workbenchInstances.map((i) => ({ id: i.id, label: `${i.label} · #${String(i.number).padStart(2, '0')}` }))}
               sessionsById={sessionsById}
               filterId={statsFilterId}
               onFilterChange={setStatsFilterId}
             />
-          }
-          overview={
+          )}
+          overview={isPult ? pultWall : (
             <SlotsOverview
               instances={workbenchInstances}
               sessionsById={sessionsById}
@@ -506,10 +601,10 @@ export function PlayModeContent(props: PlayModeContentProps) {
               onRemoveInstance={handleRemoveInstance}
               onStopInstance={onStopInstance}
             />
-          }
+          )}
         >
           {selectedSlotInstances.map((inst) => {
-            const slot = webSlots.find((s: any) => s.slug === inst.slug)
+            const slot = slotsBySlug.get(inst.slug)
             if (!slot) return null
             return (
               <SlotControl
@@ -520,7 +615,7 @@ export function PlayModeContent(props: PlayModeContentProps) {
                 onLogUpdate={handlePlayLogUpdate}
                 layout="workbench"
                 workbenchInstanceId={inst.id}
-                workbenchActive={inst.id === (activeInstanceId || workbenchInstances[0]?.id)}
+                workbenchActive={inst.id === (activeInstanceId || workbenchInstances[0]?.id) && (!isPult || drawer === 'settings')}
                 onWorkbenchSessionPublish={handleWorkbenchSessionPublish}
                 useSharedCurrency={useSharedCurrency}
                 sharedSourceCurrency={inst.sourceCurrency || sharedSourceCurrency}
