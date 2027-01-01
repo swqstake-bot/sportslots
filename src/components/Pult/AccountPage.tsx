@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { useSportsFxRates } from '../../hooks/useSportsFxRates'
+import { useResultDays, type ResultArea } from '../../hooks/useResultDays'
 import { useStakeAccountMeta } from '../../hooks/useStakeAccountMeta'
 import { useWorkspaceSessions } from '../../hooks/useWorkspaceSessions'
 import { useT, type Translate } from '../../i18n/useT'
@@ -9,12 +10,51 @@ import type { WorkspaceSessionState } from '../../store/workspaceSessionStore'
 import { convertToUsd } from '../../utils/monetaryContract'
 import type { WorkspaceDestination } from '../AppShell/workspaceNavigation'
 import { getCurrencyLabel } from '../Casino/utils/currencyMeta'
+import { dayKey } from '../../engine/today'
 import { Fact } from './kit'
-import { formatAmount, formatCount, formatPercent, formatUsd } from './pultFormat'
+import { formatAmount, formatCount, formatPercent, formatNet, formatUsd, netTone } from './pultFormat'
 
 const stateText = (t: Translate, state: WorkspaceSessionState) => ({
   running: t('Läuft', 'Running'), waiting: t('Wartet', 'Waiting'), paused: t('Pausiert', 'Paused'), stopped: t('Gestoppt', 'Stopped'), error: t('Fehler', 'Error'),
 })[state]
+
+const areaText = (t: Translate, area: ResultArea) => ({
+  slots: 'Slots', originals: 'Originals', 'bonus-hunt': 'Bonus Hunt', hunter: t('Jagd', 'Hunt'), telegram: 'Telegram', balance: t('Guthaben-Regeln', 'Balance rules'), sport: 'Sport',
+})[area]
+
+const dayText = (t: Translate, day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(t('de-DE', 'en-GB'), { weekday: 'short', day: 'numeric', month: 'short' })
+
+/** Was die Bots heute und an den letzten Tagen gebracht haben. */
+function Results() {
+  const t = useT()
+  const days = useResultDays()
+  const today = days.find((entry) => entry.day === dayKey())
+  const earlier = days.filter((entry) => entry.day !== dayKey()).slice(0, 14)
+  return (
+    <section className="kit-panel">
+      <div className="kit-head"><h2>{t('Ergebnis der Bots heute', 'Bot results today')}</h2></div>
+      {!today ? <p className="kit-empty">{t('Heute hat noch kein Bot gespielt.', 'No bot has played today.')}</p> : (
+        <dl className="kit-facts">
+          <Fact label={t('Ergebnis', 'Result')} tone={netTone(today.net)}>{formatNet(today.net)}</Fact>
+          <Fact label={t('Umsatz', 'Wagered')}>{formatUsd(today.wagered)}</Fact>
+          {today.areas.map(([area, result]) => <Fact key={area} label={areaText(t, area)} tone={netTone(result.net)}>{formatNet(result.net)}</Fact>)}
+        </dl>
+      )}
+      {earlier.length > 0 && (
+        <details className="account-days">
+          <summary>{t('Letzte Tage', 'Previous days')}</summary>
+          <div className="kit-scroll"><table className="kit-table">
+            <thead><tr><th>{t('Tag', 'Day')}</th><th className="is-left">{t('Gespielt', 'Played')}</th><th>{t('Umsatz', 'Wagered')}</th><th>{t('Ergebnis', 'Result')}</th></tr></thead>
+            <tbody>{earlier.map((entry) => (
+              <tr key={entry.day}><td>{dayText(t, entry.day)}</td><td className="is-left">{entry.areas.map(([area]) => areaText(t, area)).join(', ')}</td><td>{formatUsd(entry.wagered)}</td><td className={`is-${netTone(entry.net)}`}>{formatNet(entry.net)}</td></tr>
+            ))}</tbody>
+          </table></div>
+        </details>
+      )}
+      <p className="kit-note">{t('Zählt ab dieser Version. Sport zählt an dem Tag, an dem der Schein abgerechnet wurde, Wetten von Hand zählen nicht.', 'Counts from this version on. Sports count on the day the slip was settled, bets placed by hand do not count.')}</p>
+    </section>
+  )
+}
 
 /** Alle Guthaben in Dollar, Fortschritt bei Stake und was gerade läuft. */
 export function AccountPage({ userName, onNavigate }: { userName?: string; onNavigate: (target: WorkspaceDestination) => void }) {
@@ -48,6 +88,7 @@ export function AccountPage({ userName, onNavigate }: { userName?: string; onNav
           {vip && <Fact label={vip.nextRank === 'Max' ? t('Rang', 'Rank') : t(`${vip.currentRank}, nächster Rang ${vip.nextRank}`, `${vip.currentRank}, next rank ${vip.nextRank}`)}>{vip.nextRank === 'Max' ? vip.currentRank : formatPercent(vip.progress * 100)}{vip.nextRank !== 'Max' && <small>{t(`noch ${formatUsd(vip.remainingWager)} Umsatz`, `${formatUsd(vip.remainingWager)} left to wager`)}</small>}</Fact>}
         </dl>
       </section>
+      {site !== 'eu' && <Results />}
       <section className="kit-panel">
         <div className="kit-head"><h2>{t('Läuft gerade', 'Running now')} <small>{formatCount(running.length)}</small></h2></div>
         {running.length === 0 ? <p className="kit-empty">{t('Gerade läuft nichts.', 'Nothing is running.')}</p> : (

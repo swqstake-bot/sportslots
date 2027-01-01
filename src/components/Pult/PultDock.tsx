@@ -6,6 +6,8 @@ import { useCopyBetStore } from '../../store/copyBetStore'
 import { useUiStore } from '../../store/uiStore'
 import type { WorkspaceSession } from '../../store/workspaceSessionStore'
 import type { WorkspaceDestination } from '../AppShell/workspaceNavigation'
+import { dayKey } from '../../engine/today'
+import { useResultDays } from '../../hooks/useResultDays'
 import { formatNet, netTone } from './pultFormat'
 import { useT } from '../../i18n/useT'
 
@@ -58,9 +60,22 @@ function PultRunTotal({ ids }: { ids: string[] }) {
   if (total === null) return null
   return (
     <div className="pult-total">
-      <span>{t('Zusammen', 'Total')}</span>
+      <span>{t('Diese Läufe', 'These runs')}</span>
       <strong className={`pult-net is-${netTone(total)}`}>{formatNet(total)}</strong>
     </div>
+  )
+}
+
+/** Ergebnis aller Bots seit Mitternacht, auch der schon beendeten. */
+function PultToday({ onOpen }: { onOpen: (destination: WorkspaceDestination) => void }) {
+  const t = useT()
+  const day = useResultDays().find((entry) => entry.day === dayKey())
+  if (!day) return null
+  return (
+    <button type="button" className="pult-total is-today" title={t('Ergebnis aller Bots heute. Klick öffnet die Aufteilung.', 'Result of all bots today. Click for the breakdown.')} onClick={() => onOpen({ view: 'overview' })}>
+      <span>{t('Heute', 'Today')}</span>
+      <strong className={`pult-net is-${netTone(day.net)}`}>{formatNet(day.net)}</strong>
+    </button>
   )
 }
 
@@ -99,12 +114,9 @@ export function PultDock({ onOpen }: { onOpen: (destination: WorkspaceDestinatio
       <div className="pult-runs">
         {activeSessions.map((session) => <PultRunChip key={session.id} session={session} onOpen={onOpen} onStop={stopOne} />)}
       </div>
-      {ids.length > 0 && (
-        <>
-          <PultRunTotal ids={ids} />
-          <button type="button" className="pult-btn is-hot" onClick={stopEverything}>{t('Alles stoppen', 'Stop everything')}</button>
-        </>
-      )}
+      {ids.length > 0 && <PultRunTotal ids={ids} />}
+      <PultToday onOpen={onOpen} />
+      {ids.length > 0 && <button type="button" className="pult-btn is-hot" onClick={stopEverything}>{t('Alles stoppen', 'Stop everything')}</button>}
     </footer>
   )
 }

@@ -1193,16 +1193,19 @@ export default function BonusHuntControl({ slots, accessToken, initialSlugs = []
 
   // Verlauf und Summen einmal pro Sekunde, nicht bei jedem Spin.
   const sampledBets = useSampled(betHistory, 1000)
-  const runNetUsd = useMemo(() => {
-    if (!sampledBets.length) return null
-    return sampledBets.reduce((sum, bet) => {
+  const run = useMemo(() => {
+    let net = 0
+    let wagered = 0
+    for (const bet of sampledBets) {
       const { betUsd, winUsd } = entryUsdMajors(bet, currencyRates)
-      return sum + winUsd - betUsd
-    }, 0)
+      net += winUsd - betUsd
+      wagered += betUsd
+    }
+    return sampledBets.length ? { net, wagered } : null
   }, [sampledBets, currencyRates])
-  useRunControl('bonus-hunt', stopHunt, runNetUsd, () => {
+  useRunControl('bonus-hunt', stopHunt, run?.net, () => {
     cancelRef.current = true
-  })
+  }, run?.wagered ?? null)
 
   const huntSlugs = Object.keys(huntState)
   const huntOver = !isRunning && huntSlugs.length > 0

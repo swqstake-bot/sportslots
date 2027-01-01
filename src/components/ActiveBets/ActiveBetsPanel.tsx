@@ -149,6 +149,7 @@ export function ActiveBetsPanel({ initialPreviewBetId = null }: { initialPreview
   }
 
   const change = (next: View) => {
+    if ((next === 'finished') !== (view === 'finished')) close()
     setView(next)
     setPicked(new Set())
     setLimit(PAGE)
@@ -172,7 +173,7 @@ export function ActiveBetsPanel({ initialPreviewBetId = null }: { initialPreview
       <div className="kit-main">
         <section className="kit-panel">
           <div className="kit-head">
-            <Segment of={[view, change]} label={t('Scheine', 'Slips')} options={[['active', `${t('Offen', 'Open')} (${formatCount(activeBets.length)})`], ['top', t(`Die ${TOP} höchsten Auszahlungen`, `Top ${TOP} cash-outs`)], ['finished', `${t('Fertig', 'Settled')} (${formatCount(finishedBets.length)})`]]} />
+            <Segment of={[view, change]} label={t('Scheine', 'Slips')} options={[['active', `${t('Offen', 'Open')} (${formatCount(activeBets.length)})`], ['top', t(`Höchste ${TOP}`, `Top ${TOP}`)], ['finished', `${t('Fertig', 'Settled')} (${formatCount(finishedBets.length)})`]]} />
             <button type="button" className="pult-btn" disabled={loading} onClick={() => void (view === 'finished' ? fetchFinishedBets() : fetchActiveBets())}>{loading ? t('Lädt…', 'Loading…') : t('Neu laden', 'Reload')}</button>
           </div>
           {view === 'finished' && finishedError && <p className="kit-alert" role="status">{finishedError}</p>}
@@ -187,7 +188,7 @@ export function ActiveBetsPanel({ initialPreviewBetId = null }: { initialPreview
             <p className="kit-empty">{loading ? t('Scheine werden geladen…', 'Loading slips…') : view === 'finished' ? t('Noch kein abgerechneter Schein.', 'No settled slip yet.') : t('Kein offener Schein. AutoBet und Kopieren setzen neue.', 'No open slip. AutoBet and Copy place new ones.')}</p>
           ) : (
             <div className="kit-scroll">
-              <table className="kit-table">
+              <table className={`kit-table ${view === 'finished' ? '' : 'is-open'}`}>
                 <thead>
                   <tr>
                     <th><input type="checkbox" aria-label={t('Alle auswählen', 'Select all')} checked={chosen.length === rows.length} onChange={(event) => setPicked(new Set(event.target.checked ? rows.map((bet) => bet.id) : []))} /></th>

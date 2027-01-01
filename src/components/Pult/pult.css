@@ -110,6 +110,8 @@ html[data-shell='pult'] .wallet-selector-menu :is(h3, .text-white):not(.bg-\[\#1
 :is(.pult-run.is-running, .pult-tile.is-running) .pult-net.is-down { color: var(--pult-lit-down); }
 .pult-total { flex: none; display: flex; flex-direction: column; align-items: flex-end; color: var(--pult-mut); font-size: 13px; line-height: 18px; }
 .pult-total strong { font: 700 18px/22px var(--pult-display); }
+.pult-dock > .pult-total.is-today { padding: 4px 10px; border: 0; border-radius: 8px; background: transparent; cursor: pointer; }
+.pult-dock > .pult-total.is-today:hover { background: var(--pult-tint); }
 
 /* Knöpfe und Felder */
 .pult-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 14px; border: 1px solid var(--pult-line-strong); border-radius: 9px; background: var(--pult-card); color: var(--pult-ink); font: 600 14px/20px var(--pult-text); white-space: nowrap; }
@@ -263,4 +265,10 @@ html[data-shell='pult'] :is([class*='text-blue-'], [class*='text-violet-'], [cla
   html[data-shell='pult'] .slot-workbench.is-pult:has(> .slot-wb-shell:not([hidden]), > .pult-add) { grid-template-columns: minmax(0, 1fr) 340px; }
   .pult-dock-count { min-width: 88px; }
   .pult-dock-count span { display: none; }
+}
+
+@media (max-width: 980px) {
+  .pult-header { gap: 8px 12px; padding-right: 16px; }
+  .pult-header h1 { font-size: 25px; line-height: 32px; }
+  .pult-tabs button { padding-inline: 11px; }
 }

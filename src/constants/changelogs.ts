@@ -1,4 +1,10 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.362': [
+    '✨ Neue Oberfläche: Unten steht jetzt immer „Heute“, das Ergebnis aller Bots zusammen. Ein Klick darauf zeigt im Konto, was Slots, Originals, Bonus Hunt, Jagd, Telegram, Guthaben-Regeln und Sport einzeln gebracht haben, auch für die letzten Tage. Gezählt wird ab dieser Version',
+    '✨ Das Fenster öffnet sich wieder so groß und an der Stelle, wie du es geschlossen hast. Beim ersten Start ist es etwas größer als bisher',
+    '✨ Kleine Fenster: Start und Stopp bleiben neben den Einstellungen sichtbar, und bei den Wettscheinen sind Angebot und Auszahlen nicht mehr abgeschnitten',
+    '🐛 Wettscheine: Beim Wechsel zu den fertigen Scheinen blieb rechts der alte offene Schein stehen',
+  ],
   '1.0.361': [
     '✨ Neue Oberfläche zum Ausprobieren: links fünf feste Bereiche, jeder Slot als Kachel, unten die Leiste mit allem, was läuft, samt „Alles stoppen“. In Hell und Dunkel, auf Deutsch und Englisch. Einschalten über „Try the new look“ unten links, zurück geht es jederzeit, laufende Bots spielen beim Wechsel weiter',
     '✨ Alle Seiten sind neu aufgebaut: Originals, Bonus Hunt, Guthaben-Regeln, Challenge-Jagd, Verlauf, Aktionen, Sport und Konto. Überall derselbe Aufbau, Start und Einstellungen stehen rechts',

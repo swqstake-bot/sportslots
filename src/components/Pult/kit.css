@@ -70,13 +70,20 @@ html .kit.kit.kit .kit-bar > select { width: auto; }
 html .kit.kit.kit :is(.pult-btn, .pult-star, .pult-copy) { border-radius: 9px; }
 html .kit.kit.kit .pult-btn { min-height: 38px; font: 600 14px/20px var(--pult-text); }
 html .kit.kit.kit input[type='checkbox'] { min-width: 18px; }
+html[data-shell='pult'] .kit.kit.kit input[type='checkbox'] { appearance: none; flex: none; width: 18px; height: 18px; margin: 0; border: 1.5px solid var(--pult-line-strong); border-radius: 5px; background: var(--pult-field) center / 14px no-repeat; }
+html[data-shell='pult'] .kit.kit.kit input[type='checkbox']:checked { border-color: var(--pult-pri); background-color: var(--pult-pri); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 13l4 4L19 7'/%3E%3C/svg%3E"); }
+html[data-shell='pult'][data-pult-theme='dark'] .kit.kit.kit input[type='checkbox']:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2308262c' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 13l4 4L19 7'/%3E%3C/svg%3E"); }
+html[data-shell='pult'] .kit.kit.kit input[type='checkbox']:disabled { opacity: .5; }
 .kit :is(h2, h3, h4) { text-transform: none; letter-spacing: 0; }
 .kit-go { display: flex; gap: 8px; }
 .kit-go .pult-btn { flex: 1; }
 html .kit.kit.kit .kit-go .pult-btn { min-height: 46px; font-size: 15px; }
 
-@media (max-width: 1180px) { .kit-split { grid-template-columns: minmax(0, 1fr) 320px; } }
-@media (max-width: 860px) { .kit-split { grid-template-columns: minmax(0, 1fr); } .kit-side { position: static; max-height: none !important; } }
+@media (max-width: 1220px) { .kit-split { grid-template-columns: minmax(0, 1fr) 312px; gap: 12px; } html .kit .kit-panel { padding: 16px; } }
+/* Breite Tabellen brauchen die ganze Zeile */
+@media (max-width: 1120px) { .kit-split.is-wide { grid-template-columns: minmax(0, 1fr); } .kit-split.is-wide > .kit-side { position: static; order: -1; max-height: none !important; } }
+@media (max-width: 980px) { .kit-split { grid-template-columns: minmax(0, 1fr) 284px; } }
+@media (max-width: 840px) { .kit-split { grid-template-columns: minmax(0, 1fr); } .kit-side { position: static; max-height: none !important; } }
 
 /* Seiten mit eigenen Flächen brauchen den Rahmen der Jagd nicht */
 .workspace-app[data-shell='pult'] .challenge-hub-root.is-plain .challenge-hub-topbar { display: none; }
@@ -249,3 +256,17 @@ html .kit.kit.kit .kit-table td .pult-btn { min-height: 32px; padding: 0 12px; }
 .update-card h2 { margin: 0; font: 600 16px/24px var(--pult-display); }
 .update-card p { margin: 0; color: var(--pult-mut); overflow-wrap: anywhere; }
 .update-card progress { width: 100%; height: 8px; accent-color: var(--pult-pri); }
+
+.account-days { margin: 14px 0; }
+.account-days summary { margin-bottom: 8px; cursor: pointer; font-weight: 600; }
+
+/* Kleines Fenster: Angebot und Auszahlen gehen vor, Quote und Tipps stehen im Schein rechts */
+@media (max-width: 1180px) {
+  .slips .kit-table.is-open :is(tr:not(.slip-group) > :is(th, td)):is(:nth-child(4), :nth-child(5)) { display: none; }
+  html .kit.kit.kit.slips .kit-table .pult-btn { padding-inline: 10px; }
+}
+@media (max-width: 980px) {
+  .kit-form { grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); }
+  .slips .kit-table.is-open :is(tr:not(.slip-group) > :is(th, td)):is(:nth-child(3), :nth-child(7)) { display: none; }
+  .slips .kit-table.is-open td:nth-child(6) small { display: none; }
+}

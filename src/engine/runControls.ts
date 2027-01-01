@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { create } from 'zustand'
+import { useStakeSiteStore } from '../store/stakeSiteStore'
+import { endRun, trackRun } from './today'
 
 /**
  * Stopp-Funktion und Netto je laufendem Bot, unter derselben Kennung wie die
@@ -20,7 +22,9 @@ export function setRunStop(id: string, stop: (() => void) | null): void {
   else stops.delete(id)
 }
 
-export function setRunNet(id: string, netUsd: number | null | undefined): void {
+export function setRunNet(id: string, netUsd: number | null | undefined, wageredUsd?: number | null): void {
+  // Auf Stake.eu wird um Gold und Sweeps gespielt, das gehört nicht in eine Dollar-Summe.
+  if (wageredUsd !== undefined && useStakeSiteStore.getState().preferredSite !== 'eu') trackRun(id, netUsd, wageredUsd)
   const value = typeof netUsd === 'number' && Number.isFinite(netUsd) ? Math.round(netUsd * 100) / 100 : null
   useRunInfoStore.setState((current) => {
     if (value === null) {
@@ -37,6 +41,7 @@ export function setRunNet(id: string, netUsd: number | null | undefined): void {
 export function clearRun(id: string): void {
   setRunStop(id, null)
   setRunNet(id, null)
+  endRun(id)
 }
 
 /** false, wenn der Bot keine Stopp-Funktion gemeldet hat oder sie fehlschlug. */
@@ -61,8 +66,9 @@ export function stopRuns(ids: string[]): string[] {
  * Meldet Stopp und Netto eines Bots, solange seine Komponente lebt. Verschwindet sie,
  * endet auch der Lauf: sonst würde er unsichtbar weiterspielen.
  * `onUnmount` nur angeben, wenn `stop` mehr tut als den Lauf zu beenden (z. B. Warteschlange löschen).
+ * Mit `wageredUsd`, dem Umsatz des Laufs, zählt das Ergebnis auch in der Summe von heute.
  */
-export function useRunControl(id: string, stop: () => void, netUsd?: number | null, onUnmount: () => void = stop): void {
+export function useRunControl(id: string, stop: () => void, netUsd?: number | null, onUnmount: () => void = stop, wageredUsd?: number | null): void {
   const latest = useRef({ stop, onUnmount })
   useEffect(() => {
     latest.current = { stop, onUnmount }
@@ -75,6 +81,6 @@ export function useRunControl(id: string, stop: () => void, netUsd?: number | nu
     }
   }, [id])
   useEffect(() => {
-    setRunNet(id, netUsd)
-  }, [id, netUsd])
+    setRunNet(id, netUsd, wageredUsd)
+  }, [id, netUsd, wageredUsd])
 }

@@ -268,7 +268,7 @@ export default function OriginalsScriptView() {
     setRunning(false)
     addLog(getT()('Gestoppt.', 'Stopped.'))
   }, [addLog])
-  useRunControl('originals-code', handleStop, lastStats?.profit)
+  useRunControl('originals-code', handleStop, lastStats?.profit, undefined, lastStats?.totalWagered ?? null)
 
   const clearScriptRunSession = useCallback(() => {
     runIdRef.current += 1

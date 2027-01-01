@@ -70,6 +70,7 @@ export default function DiceRunnerTab() {
   const [betList, setBetList] = useState<BetRow[]>([])
   const [stats, setStats] = useState<{
     spins: number
+    wageredUsd: number
     profitUsd: number
     betsPerSec: number
     lastMulti: number
@@ -269,6 +270,7 @@ export default function DiceRunnerTab() {
             setStats({
               spins: s.spins,
               profitUsd: s.profitUsd,
+              wageredUsd: s.wageredUsd,
               betsPerSec: s.betsPerSec,
               lastMulti: s.lastMulti,
               vaultedUsd: s.vaultedUsd,
@@ -356,7 +358,7 @@ export default function DiceRunnerTab() {
     manualStopRef.current = true
     signalRef.current.cancelled = true
   }
-  useRunControl('originals-dice-runner', handleStop, stats?.profitUsd)
+  useRunControl('originals-dice-runner', handleStop, stats?.profitUsd, undefined, stats?.wageredUsd ?? null)
 
   const num = (value: string, set: (next: string) => void) => [Number(value) || 0, (next: number) => set(next ? String(next) : '')] as const
   const locked = running

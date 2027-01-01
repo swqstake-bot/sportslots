@@ -592,7 +592,7 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
 
   useRunControl('casino-balance', handleStop, sessionProfitUsd, () => {
     runningRef.current = false
-  })
+  }, sessionWageredUsd)
 
   const updateRule = (id: string, patch: Partial<AutorunRule>) => {
     setConfig((c) => ({
@@ -663,7 +663,7 @@ export const AutorunTab = memo(function AutorunTab({ accessToken, webSlots, onHu
   }
 
   return (
-    <div className="kit kit-split">
+    <div className="kit kit-split is-wide">
       <div className="kit-main">
         {(isRunning || sessionSpinCount > 0) && (
           <section className="kit-panel" aria-label={t('Verlauf', 'Progress')}>

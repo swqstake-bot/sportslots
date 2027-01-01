@@ -66,7 +66,7 @@ function GamePage({ game, onBack, accessToken }: { game: OriginalsGameEntry; onB
     destination: { view: 'casino', casinoMode: 'originals' },
   })
   // Beim Verlassen beendet die Sitzung den Lauf selbst.
-  useRunControl('originals-automatic', session.stop, stats?.profit, () => {})
+  useRunControl('originals-automatic', session.stop, stats?.profit, () => {}, stats?.totalWagered ?? null)
 
   const changeSettings = useCallback((partial: Partial<WorkbenchSettings>) => {
     setSettings((previous) => {

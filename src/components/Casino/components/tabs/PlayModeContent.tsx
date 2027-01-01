@@ -264,7 +264,7 @@ export function PlayModeContent(props: PlayModeContentProps) {
         })
       }
       if (publishedSessionIds.current.has(workspaceId)) {
-        setRunNet(workspaceId, payload.stats?.spins ? (Number(payload.stats.totalWon) - Number(payload.stats.totalWagered)) / 100 : null)
+        setRunNet(workspaceId, payload.stats?.spins ? (Number(payload.stats.totalWon) - Number(payload.stats.totalWagered)) / 100 : null, payload.stats?.spins ? Number(payload.stats.totalWagered) / 100 : null)
       }
     }
     setSessionsById((prev) => {

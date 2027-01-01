@@ -2464,7 +2464,7 @@ export default function AutoChallengeHunter({
 
   useRunControl('casino-hunter', stopAllRunners, totalSessionStats.profit, () => {
     for (const runner of Object.values(runnersRef.current)) if (runner) runner.stop = true
-  })
+  }, totalSessionStats.wagered)
 
   const resetSession = () => {
     Object.keys(runnersRef.current).forEach(id => {

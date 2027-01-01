@@ -235,7 +235,7 @@ export default function TelegramChallengeHunter({ accessToken, webSlots = [], on
     stopQueue()
     log('Alles gestoppt, die Warteschlange ist leer.', 'Everything stopped, the queue is empty.')
   }, [log, stopQueue])
-  useRunControl('casino-telegram', stopAll, net, stopRunners)
+  useRunControl('casino-telegram', stopAll, net, stopRunners, total.wagered)
 
   const start = useCallback(
     async (id) => {

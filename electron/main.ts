@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, net, session, shell, globalShortcut, dialog, Tray, Menu, nativeImage, type WebContents } from 'electron';
+import { app, BrowserWindow, ipcMain, net, session, shell, globalShortcut, dialog, Tray, Menu, nativeImage, screen, type WebContents } from 'electron';
 // electron-updater ist CommonJS: Named Import `import { autoUpdater }` bricht unter ESM (Main-Prozess).
 import updaterModule from 'electron-updater';
 const { autoUpdater } = updaterModule;
@@ -101,6 +101,8 @@ import {
   saveTelegramConfig,
 } from './telegramUser.js';
 import { registerAiIpc } from './aiService.js';
+import { MIN_HEIGHT, MIN_WIDTH } from './windowState.js';
+import { readWindowState, writeWindowState } from './windowStateFile.js';
 import { isHacksawCdnPlayTarget } from './hacksawProxyTarget.js';
 
 let win: BrowserWindow | null;
@@ -927,9 +929,11 @@ function createTray(): void {
 function createWindow() {
   const resolvedIconPath = resolveAppIconPath('window');
 
+  const { maximized, ...bounds } = readWindowState(app.getPath('userData'), screen.getAllDisplays().map((display) => display.workArea));
   win = new BrowserWindow({
-    width: 1200,
-    height: 800,
+    ...bounds,
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
     title: APP_DISPLAY_NAME,
     autoHideMenuBar: true,
     icon: resolvedIconPath,
@@ -944,6 +948,8 @@ function createWindow() {
       backgroundThrottling: false,
     },
   });
+
+  if (maximized) win.maximize();
 
   applyStakeBrowserUserAgent(win.webContents);
 
@@ -992,6 +998,7 @@ function createWindow() {
   });
 
   win.on('close', () => {
+    if (win && !win.isDestroyed()) writeWindowState(app.getPath('userData'), { ...win.getNormalBounds(), maximized: win.isMaximized() });
     destroyAuxiliaryBrowserWindows();
   });
   win.on('closed', () => {
