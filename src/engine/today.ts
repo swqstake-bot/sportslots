@@ -11,6 +11,8 @@ export type Days = Record<string, Partial<Record<TodayArea, AreaResult>>>
 const KEY = 'pult-days'
 const KEEP_DAYS = 60
 const SAVE_MS = 3000
+/** 1.0.362 zählte Gewinne der Jagd doppelt, wenn Konto und Spiel verschiedene Währungen hatten. */
+const FAULTY_HUNT_KEY = 'pult-days-1.0.362'
 
 const last = new Map<string, AreaResult>()
 let timer: ReturnType<typeof setTimeout> | null = null
@@ -34,7 +36,13 @@ export function areaOf(runId: string): TodayArea | null {
 function load(): Days {
   try {
     const stored = JSON.parse(localStorage.getItem(KEY) || '{}') as Days
-    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
+    const days = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
+    if (localStorage.getItem(FAULTY_HUNT_KEY) === null) {
+      localStorage.setItem(FAULTY_HUNT_KEY, JSON.stringify(days))
+      for (const day of Object.values(days)) delete day?.hunter
+      localStorage.setItem(KEY, JSON.stringify(days))
+    }
+    return days
   } catch {
     return {}
   }

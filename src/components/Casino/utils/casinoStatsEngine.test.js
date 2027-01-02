@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   aggregateToStatsSnapshot,
+  buildUsdSpinDelta,
   entryUsdMajors,
   pickLatestSessionBalance,
   recomputeCasinoAggregate,
@@ -58,5 +59,16 @@ describe('pickLatestSessionBalance', () => {
     expect(pickLatestSessionBalance([session(500, 0, 5), session(600, 0, 9)])).toBe(600)
     expect(pickLatestSessionBalance([session(null, 10), { stats: null }])).toBeNull()
     expect(pickLatestSessionBalance(undefined)).toBeNull()
+  })
+})
+
+describe('buildUsdSpinDelta', () => {
+  it('keeps fractions of a cent at tiny stakes', () => {
+    const delta = buildUsdSpinDelta(1, 2.3, 'usd', {})
+    expect(delta.payout).toBeCloseTo(0.023, 10)
+    expect(delta.profit).toBeCloseTo(0.013, 10)
+  })
+  it('reports nothing instead of zero when the rate is missing', () => {
+    expect(buildUsdSpinDelta(20, 50, 'eur', {})).toBeNull()
   })
 })

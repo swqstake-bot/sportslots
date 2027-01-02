@@ -1,3 +1,4 @@
+import { getMinorFactor } from './currencyMeta'
 import { convertMinorToUsdMajor, netMinor } from './monetaryContract'
 
 export function createEmptyCasinoAggregate() {
@@ -185,17 +186,14 @@ export function aggregateToStatsSnapshot(agg, balanceView = {}) {
 }
 
 export function buildUsdSpinDelta(betMinor, winMinor, currencyCode, rates = {}) {
-  const c = String(currencyCode || 'usd').toLowerCase()
-  const betConv = convertMinorToUsdMajor(betMinor, c, rates || {})
-  const winConv = convertMinorToUsdMajor(winMinor ?? 0, c, rates || {})
-  const betUsd = Number(betConv?.usd)
-  const payoutUsd = Number(winConv?.usd)
-  if (!Number.isFinite(betUsd) || !Number.isFinite(payoutUsd)) return null
-  return {
-    wagered: betUsd,
-    payout: Math.max(0, payoutUsd),
-    profit: payoutUsd - betUsd,
-  }
+  const currency = String(currencyCode || 'usd').toLowerCase()
+  const { fxStatus, fxRate } = convertMinorToUsdMajor(betMinor, currency, rates || {})
+  if (fxStatus !== 'ok') return null
+  // Nicht auf ganze Cent runden: bei 0,01 $ Einsatz machen Bruchteile einen großen Teil des Ergebnisses aus.
+  const toUsd = (minor) => ((Number(minor) || 0) / getMinorFactor(currency)) * fxRate
+  const wagered = toUsd(betMinor)
+  const payout = Math.max(0, toUsd(winMinor))
+  return { wagered, payout, profit: payout - wagered }
 }
 
 /**

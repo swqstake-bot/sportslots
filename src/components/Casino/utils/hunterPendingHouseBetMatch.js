@@ -368,3 +368,18 @@ export function flushHouseBetRetryBufferForSlug(retryBufRef, queueRef, slugNorm,
   retryBufRef.current = keep
   if (pushed) scheduleFn?.()
 }
+
+/**
+ * Gewinn, den der Slot nicht gemeldet hat, in der Spielwährung des Laufs. Stake rechnet in der Währung
+ * des Kontos ab, deshalb zählt hier nur der Multi, nie der Betrag. Ohne dieselbe Wett-ID ist die
+ * Zuordnung geraten, dann bleibt der vom Slot gemeldete Gewinn stehen.
+ */
+export function missingWinMinor(pending, bItem) {
+  const id = String(pending?.providerBetId || '').trim()
+  if (!id || id !== String(bItem?.betId || '').trim()) return 0
+  const bet = Number(pending.betAmountMinor)
+  const multi = Number(bItem?.payoutMultiplier)
+  if (!(bet > 0) || !(multi > 0)) return 0
+  const missing = bet * multi - (Number(pending.bookedWinMinor) || 0)
+  return missing >= 1 ? missing : 0 // darunter ist es nur Rundung
+}

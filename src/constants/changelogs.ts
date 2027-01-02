@@ -1,4 +1,10 @@
 export const CHANGELOGS: Record<string, string[]> = {
+  '1.0.363': [
+    '🐛 Challenge-Jagd: Der Profit war zu hoch, wenn Konto und Spiel verschiedene Währungen haben, zum Beispiel SOL und USD. Gewinne zählten dann doppelt, sobald Stake die Wette abgerechnet hat. Jetzt zählt jeder Gewinn genau einmal',
+    '⚠️ Verlust- und Gewinngrenze der Jagd haben dieselbe falsche Zahl benutzt: Die Verlustgrenze griff zu spät oder gar nicht, die Gewinngrenze zu früh. Beide rechnen jetzt mit dem richtigen Ergebnis',
+    '🐛 Jagd und Telegram: Bruchteile eines Cents gehen nicht mehr verloren. Bei 0,01 $ Einsatz wurden aus 2,3× bisher 2×',
+    '⚠️ „Heute“: Die gespeicherten Ergebnisse der Jagd aus 1.0.362 sind entfernt, weil sie falsch sein konnten. Die Jagd zählt ab dieser Version neu, alle anderen Bots bleiben unverändert',
+  ],
   '1.0.362': [
     '✨ Neue Oberfläche: Unten steht jetzt immer „Heute“, das Ergebnis aller Bots zusammen. Ein Klick darauf zeigt im Konto, was Slots, Originals, Bonus Hunt, Jagd, Telegram, Guthaben-Regeln und Sport einzeln gebracht haben, auch für die letzten Tage. Gezählt wird ab dieser Version',
     '✨ Das Fenster öffnet sich wieder so groß und an der Stelle, wie du es geschlossen hast. Beim ersten Start ist es etwas größer als bisher',

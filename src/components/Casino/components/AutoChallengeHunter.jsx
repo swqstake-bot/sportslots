@@ -868,12 +868,12 @@ export default function AutoChallengeHunter({
     },
     [scheduleActiveRunsUiFlush]
   )
-  applyHouseBetKpiWinDeltaRef.current = (runId, deltaWinMinor, currency) => {
+  applyHouseBetKpiWinDeltaRef.current = (runId, deltaWinMinor, currency, rate) => {
     const rid = String(runId || '')
     const deltaMinor = Number(deltaWinMinor)
     if (!rid || !Number.isFinite(deltaMinor) || deltaMinor <= 0) return
     const curr = String(currency || 'usd').toLowerCase()
-    const delta = buildUsdSpinDelta(0, deltaMinor, curr, ratesRef.current || {})
+    const delta = buildUsdSpinDelta(0, deltaMinor, curr, { ...ratesRef.current, ...(rate > 0 ? { [curr]: rate } : {}) })
     if (!delta || !Number.isFinite(delta.payout) || delta.payout <= 0) return
     const ts = totalSessionStatsRef.current
     totalSessionStatsRef.current = {
@@ -1912,6 +1912,9 @@ export default function AutoChallengeHunter({
           })()
           const winForStats = resolveHunterWinForStats(betAmount, win, cashMultiForStats)
           const hubListWinDb = winForStats
+          // Bei 1 Cent Einsatz sind 2,3× auf ganze Cent gerundet nur 2×: fürs Ergebnis zählt der genaue Gewinn.
+          const exactWin = betN * cashMultiForStats
+          const winForNet = Math.abs(exactWin - winForStats) < 1 ? exactWin : winForStats
 
           const spinSeq =
             (hunterSpinSeqByRunRef.current[runId] = (hunterSpinSeqByRunRef.current[runId] || 0) + 1)
@@ -1941,7 +1944,7 @@ export default function AutoChallengeHunter({
             if (oldK != null) runSeenRounds.delete(oldK)
           }
 
-          const kpi = hunterSpinKpiUsdDeltas(betAmount, winForStats, tCurr, {
+          const kpi = hunterSpinKpiUsdDeltas(betAmount, winForNet, tCurr, {
             // Kurs dieses Laufs: fehlte er beim Start in der Liste, zählte der Spin sonst nicht für das Verlustlimit.
             ...(ratesRef.current || rates),
             [String(tCurr).toLowerCase()]: rate,
@@ -1981,12 +1984,14 @@ export default function AutoChallengeHunter({
             ),
             currency: String(tCurr).toLowerCase(),
             betAmountMajor: toUnits(betAmount, tCurr),
+            betAmountMinor: Number(betAmount) || 0,
+            rate,
             at: Date.now(),
             multi: multiForStop,
             spinSeq,
             feedEntryId: `${runId}:${spinSeq}`,
-            /** Win already booked into Net/Session KPI — houseBets may top-up if multi was higher. */
-            bookedWinMinor: winForStats,
+            /** Schon gezählter Gewinn; Stakes Abrechnung trägt nur nach, was hier fehlt. */
+            bookedWinMinor: winForNet,
           }
           {
             const pmap = pendingHouseBetMatchRef.current

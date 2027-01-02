@@ -552,7 +552,9 @@ export async function runTelegramChallengeSession(ctx) {
           parsed = data ? parseBetResponse(data, betAmount) : { winAmount: 0, balance: null }
           win = parsed.winAmount || 0
           wageredUsd = toUnits(betAmount, tCurr) * rate
-          const payoutUsd = toUnits(win, tCurr) * rate
+          // Bruchteile eines Cents mitzählen, win ist gerundet.
+          const exactWin = betAmount * (Number(data?._stakeEngine?.payoutMultiplierEffective) || 0)
+          const payoutUsd = toUnits(exactWin > 0 && Math.abs(exactWin - win) < 1 ? exactWin : win, tCurr) * rate
           netSpinUsd = payoutUsd - wageredUsd
           setTotalSessionStats((t) => ({
             wagered: t.wagered + wageredUsd,
